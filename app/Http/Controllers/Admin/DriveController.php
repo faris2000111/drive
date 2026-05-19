@@ -1464,4 +1464,422 @@ class DriveController extends Controller
             ['accessed_at' => now()]
         );
     }
+
+    // ═══════════════════════════════════════════════════════════════
+    // FOLDER COLOR/EMOJI
+    // ═══════════════════════════════════════════════════════════════
+
+    /**
+     * Update folder appearance (color/emoji).
+     */
+    public function updateFolderAppearance(Request $request, DriveFile $driveFile): JsonResponse
+    {
+        $user = $request->user();
+
+        if ($driveFile->user_id !== $user->id || ! $driveFile->isFolder()) {
+            abort(403);
+        }
+
+        $validated = $request->validate([
+            'color' => ['nullable', 'string', 'regex:/^#[0-9a-fA-F]{6}$/'],
+            'emoji' => ['nullable', 'string', 'max:10'],
+        ]);
+
+        $driveFile->update([
+            'folder_color' => $validated['color'] ?? $driveFile->folder_color,
+            'folder_emoji' => $validated['emoji'] ?? $driveFile->folder_emoji,
+        ]);
+
+        return response()->json(['success' => true, 'message' => 'Tampilan folder diperbarui.']);
+    }
+
+    // ═══════════════════════════════════════════════════════════════
+    // TEXT/MARKDOWN EDITOR
+    // ═══════════════════════════════════════════════════════════════
+
+    /**
+     * Get file content for editing.
+     */
+    public function getFileContent(Request $request, DriveFile $driveFile): JsonResponse
+    {
+        $user = $request->user();
+
+        if ($driveFile->user_id !== $user->id) {
+            abort(403);
+        }
+
+        $editableExtensions = ['txt', 'md', 'log', 'json', 'csv', 'xml', 'html', 'css', 'js', 'php', 'py', 'env'];
+        if (! in_array($driveFile->extension, $editableExtensions)) {
+            return response()->json(['success' => false, 'message' => 'File ini tidak bisa diedit.'], 422);
+        }
+
+        $content = Storage::disk('local')->get($driveFile->path);
+
+        return response()->json([
+            'success' => true,
+            'content' => $content,
+            'name' => $driveFile->name,
+            'extension' => $driveFile->extension,
+        ]);
+    }
+
+    /**
+     * Save edited file content.
+     */
+    public function saveFileContent(Request $request, DriveFile $driveFile): JsonResponse
+    {
+        $user = $request->user();
+
+        if ($driveFile->user_id !== $user->id) {
+            abort(403);
+        }
+
+        $validated = $request->validate([
+            'content' => ['required', 'string'],
+        ]);
+
+        // Save current as version before overwriting
+        $currentVersionNumber = $driveFile->versions()->max('version_number') ?? 0;
+        DriveVersion::create([
+            'drive_file_id' => $driveFile->id,
+            'user_id' => $user->id,
+            'version_number' => $currentVersionNumber + 1,
+            'path' => $driveFile->path,
+            'size' => $driveFile->size,
+            'mime_type' => $driveFile->mime_type,
+            'note' => 'Sebelum edit di browser',
+        ]);
+
+        // Write new content
+        Storage::disk('local')->put($driveFile->path, $validated['content']);
+
+        $driveFile->update([
+            'size' => strlen($validated['content']),
+        ]);
+
+        DriveActivity::log('version_created', $driveFile->id, $user->id, 'File diedit via browser.');
+
+        return response()->json(['success' => true, 'message' => 'File berhasil disimpan.']);
+    }
+
+    /**
+     * Create a new text file.
+     */
+    public function createTextFile(Request $request): JsonResponse
+    {
+        $validated = $request->validate([
+            'name' => ['required', 'string', 'max:255'],
+            'content' => ['nullable', 'string'],
+            'parent_id' => ['nullable', 'exists:drive_files,id'],
+        ]);
+
+        $user = $request->user();
+        $content = $validated['content'] ?? '';
+        $extension = strtolower(pathinfo($validated['name'], PATHINFO_EXTENSION)) ?: 'txt';
+        $name = $validated['name'];
+
+        if (! pathinfo($name, PATHINFO_EXTENSION)) {
+            $name .= '.txt';
+            $extension = 'txt';
+        }
+
+        $storagePath = 'drive/' . $user->id . '/' . Str::random(40) . '.' . $extension;
+        Storage::disk('local')->put($storagePath, $content);
+
+        $driveFile = DriveFile::create([
+            'user_id' => $user->id,
+            'parent_id' => $validated['parent_id'] ?? null,
+            'name' => $name,
+            'slug' => Str::slug(pathinfo($name, PATHINFO_FILENAME)) . '-' . Str::random(6),
+            'type' => 'file',
+            'mime_type' => 'text/plain',
+            'size' => strlen($content),
+            'path' => $storagePath,
+            'extension' => $extension,
+        ]);
+
+        return response()->json([
+            'success' => true,
+            'message' => "File \"{$name}\" berhasil dibuat.",
+            'file' => $driveFile,
+        ]);
+    }
+
+    // ═══════════════════════════════════════════════════════════════
+    // QR CODE SHARE
+    // ═══════════════════════════════════════════════════════════════
+
+    /**
+     * Generate QR code SVG for a share link.
+     */
+    public function qrCode(Request $request, DriveFile $driveFile): JsonResponse
+    {
+        $user = $request->user();
+
+        if ($driveFile->user_id !== $user->id) {
+            abort(403);
+        }
+
+        // Find or create a share link
+        $share = \App\Models\DriveShare::where('drive_file_id', $driveFile->id)
+            ->where('shared_by', $user->id)
+            ->whereNotNull('token')
+            ->first();
+
+        if (! $share) {
+            $share = \App\Models\DriveShare::create([
+                'drive_file_id' => $driveFile->id,
+                'shared_by' => $user->id,
+                'token' => \App\Models\DriveShare::generateToken(),
+                'permission' => 'view',
+            ]);
+        }
+
+        $url = route('drive.shared.access', $share->token);
+
+        // Generate simple QR code as SVG using a basic implementation
+        $qrSvg = $this->generateQrSvg($url);
+
+        return response()->json([
+            'success' => true,
+            'url' => $url,
+            'qr_svg' => $qrSvg,
+        ]);
+    }
+
+    /**
+     * Simple QR code SVG generator (uses Google Charts API fallback).
+     */
+    private function generateQrSvg(string $data): string
+    {
+        // Return an img tag using Google Charts QR API
+        $encoded = urlencode($data);
+        return '<img src="https://chart.googleapis.com/chart?chs=250x250&cht=qr&chl=' . $encoded . '&choe=UTF-8" alt="QR Code" style="width:200px;height:200px;">';
+    }
+
+    // ═══════════════════════════════════════════════════════════════
+    // BATCH RENAME
+    // ═══════════════════════════════════════════════════════════════
+
+    /**
+     * Batch rename files with pattern.
+     */
+    public function batchRename(Request $request): JsonResponse
+    {
+        $validated = $request->validate([
+            'ids' => ['required', 'array', 'min:1'],
+            'ids.*' => ['required', 'integer', 'exists:drive_files,id'],
+            'pattern' => ['required', 'string', 'max:255'],
+            'start_number' => ['nullable', 'integer', 'min:0'],
+        ]);
+
+        $user = $request->user();
+        $pattern = $validated['pattern'];
+        $startNumber = $validated['start_number'] ?? 1;
+
+        $files = DriveFile::whereIn('id', $validated['ids'])
+            ->where('user_id', $user->id)
+            ->orderBy('name')
+            ->get();
+
+        $renamed = 0;
+        foreach ($files as $index => $file) {
+            $number = $startNumber + $index;
+            $paddedNumber = str_pad($number, 3, '0', STR_PAD_LEFT);
+
+            $newName = str_replace(
+                ['{n}', '{N}', '{name}', '{ext}'],
+                [$number, $paddedNumber, pathinfo($file->name, PATHINFO_FILENAME), $file->extension],
+                $pattern
+            );
+
+            // Ensure extension is preserved for files
+            if ($file->isFile() && $file->extension && ! pathinfo($newName, PATHINFO_EXTENSION)) {
+                $newName .= '.' . $file->extension;
+            }
+
+            $file->update(['name' => $newName]);
+            $renamed++;
+        }
+
+        return response()->json([
+            'success' => true,
+            'message' => "{$renamed} file berhasil di-rename.",
+        ]);
+    }
+
+    // ═══════════════════════════════════════════════════════════════
+    // FILE EXPIRY
+    // ═══════════════════════════════════════════════════════════════
+
+    /**
+     * Set expiry date on a file.
+     */
+    public function setExpiry(Request $request, DriveFile $driveFile): JsonResponse
+    {
+        $user = $request->user();
+
+        if ($driveFile->user_id !== $user->id) {
+            abort(403);
+        }
+
+        $validated = $request->validate([
+            'expires_at' => ['nullable', 'date', 'after:now'],
+        ]);
+
+        $driveFile->update([
+            'expires_at' => $validated['expires_at'] ?? null,
+        ]);
+
+        $message = $validated['expires_at']
+            ? 'File akan kadaluarsa pada ' . \Carbon\Carbon::parse($validated['expires_at'])->format('d M Y, H:i') . '.'
+            : 'Kadaluarsa dihapus.';
+
+        return response()->json(['success' => true, 'message' => $message]);
+    }
+
+    // ═══════════════════════════════════════════════════════════════
+    // FILE REQUEST (UPLOAD LINK)
+    // ═══════════════════════════════════════════════════════════════
+
+    /**
+     * List file requests.
+     */
+    public function fileRequests(Request $request): JsonResponse
+    {
+        $user = $request->user();
+
+        $requests = \App\Models\DriveFileRequest::where('user_id', $user->id)
+            ->with('folder:id,name')
+            ->latest()
+            ->get()
+            ->map(function ($r) {
+                return [
+                    'id' => $r->id,
+                    'title' => $r->title,
+                    'description' => $r->description,
+                    'folder_name' => $r->folder->name ?? 'Root',
+                    'url' => $r->getUrl(),
+                    'is_active' => $r->is_active,
+                    'is_expired' => $r->isExpired(),
+                    'expires_at' => $r->expires_at?->format('d M Y'),
+                    'created_at' => $r->created_at->format('d M Y'),
+                ];
+            });
+
+        return response()->json($requests);
+    }
+
+    /**
+     * Create a file request.
+     */
+    public function createFileRequest(Request $request): JsonResponse
+    {
+        $validated = $request->validate([
+            'title' => ['required', 'string', 'max:255'],
+            'description' => ['nullable', 'string', 'max:1000'],
+            'folder_id' => ['nullable', 'exists:drive_files,id'],
+            'max_files' => ['nullable', 'integer', 'min:1', 'max:100'],
+            'max_file_size' => ['nullable', 'integer', 'min:1024', 'max:102400'],
+            'expires_at' => ['nullable', 'date', 'after:now'],
+        ]);
+
+        $user = $request->user();
+
+        $fileRequest = \App\Models\DriveFileRequest::create([
+            'user_id' => $user->id,
+            'folder_id' => $validated['folder_id'] ?? null,
+            'token' => \App\Models\DriveFileRequest::generateToken(),
+            'title' => $validated['title'],
+            'description' => $validated['description'] ?? null,
+            'max_files' => $validated['max_files'] ?? 10,
+            'max_file_size' => $validated['max_file_size'] ?? 51200,
+            'expires_at' => $validated['expires_at'] ?? null,
+        ]);
+
+        return response()->json([
+            'success' => true,
+            'message' => 'File request berhasil dibuat.',
+            'url' => $fileRequest->getUrl(),
+            'request' => $fileRequest,
+        ]);
+    }
+
+    /**
+     * Delete a file request.
+     */
+    public function deleteFileRequest(Request $request, \App\Models\DriveFileRequest $fileRequest): JsonResponse
+    {
+        $user = $request->user();
+
+        if ($fileRequest->user_id !== $user->id) {
+            abort(403);
+        }
+
+        $fileRequest->delete();
+
+        return response()->json(['success' => true, 'message' => 'File request dihapus.']);
+    }
+
+    /**
+     * Show file request upload page (public, no auth).
+     */
+    public function showFileRequest(string $token)
+    {
+        $fileRequest = \App\Models\DriveFileRequest::where('token', $token)->firstOrFail();
+
+        if (! $fileRequest->isAvailable()) {
+            abort(410, 'Link upload ini sudah tidak aktif atau kadaluarsa.');
+        }
+
+        return view('admin.drive.file-request', compact('fileRequest'));
+    }
+
+    /**
+     * Handle file request upload (public, no auth).
+     */
+    public function handleFileRequestUpload(Request $request, string $token): JsonResponse
+    {
+        $fileRequest = \App\Models\DriveFileRequest::where('token', $token)->firstOrFail();
+
+        if (! $fileRequest->isAvailable()) {
+            return response()->json(['success' => false, 'message' => 'Link sudah tidak aktif.'], 410);
+        }
+
+        $request->validate([
+            'files' => ['required', 'array', 'max:' . $fileRequest->max_files],
+            'files.*' => ['required', 'file', 'max:' . $fileRequest->max_file_size],
+        ]);
+
+        $uploaded = [];
+        $userId = $fileRequest->user_id;
+        $parentId = $fileRequest->folder_id;
+
+        foreach ($request->file('files') as $file) {
+            $originalName = $file->getClientOriginalName();
+            $extension = $file->getClientOriginalExtension();
+            $storagePath = $file->store("drive/{$userId}", 'local');
+
+            $driveFile = DriveFile::create([
+                'user_id' => $userId,
+                'parent_id' => $parentId,
+                'name' => $originalName,
+                'slug' => Str::slug(pathinfo($originalName, PATHINFO_FILENAME)) . '-' . Str::random(6),
+                'type' => 'file',
+                'mime_type' => $file->getMimeType(),
+                'size' => $file->getSize(),
+                'path' => $storagePath,
+                'extension' => strtolower($extension),
+            ]);
+
+            $uploaded[] = $driveFile;
+        }
+
+        DriveActivity::log('uploaded', null, $userId, 'File diterima via file request: ' . $fileRequest->title);
+
+        return response()->json([
+            'success' => true,
+            'message' => count($uploaded) . ' file berhasil diupload. Terima kasih!',
+        ]);
+    }
 }

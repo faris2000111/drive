@@ -16,6 +16,7 @@ class DriveFile extends Model
         'is_trashed' => 'boolean',
         'size' => 'integer',
         'trashed_at' => 'datetime',
+        'expires_at' => 'datetime',
     ];
 
     // ─── Relationships ───

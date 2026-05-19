@@ -86,8 +86,11 @@
     var input = document.getElementById('driveSearchInput');
     if (!input) return;
 
-    // Force clear on page load (prevent browser autofill)
+    // Nuclear option: force clear after browser autofill kicks in
     input.value = '';
+    setTimeout(function () { input.value = ''; }, 50);
+    setTimeout(function () { input.value = ''; }, 200);
+    setTimeout(function () { input.value = ''; }, 500);
 
     input.addEventListener('input', function () {
       var q = this.value.toLowerCase().trim();
@@ -103,11 +106,13 @@
   function initUpload() {
     var btnUpload = document.getElementById('btnUpload');
     var btnUploadEmpty = document.getElementById('btnUploadEmpty');
+    var btnSidebarUpload = document.getElementById('btnSidebarUpload');
     var fileInput = document.getElementById('fileInput');
     var dropZone = document.getElementById('dropZone');
 
     if (btnUpload) btnUpload.addEventListener('click', function () { fileInput.click(); });
     if (btnUploadEmpty) btnUploadEmpty.addEventListener('click', function () { fileInput.click(); });
+    if (btnSidebarUpload) btnSidebarUpload.addEventListener('click', function () { fileInput.click(); });
 
     if (fileInput) {
       fileInput.addEventListener('change', function () {
@@ -926,6 +931,307 @@
     });
   }
 
+  // ─── QR Code ───
+
+  function initQrCode() {
+    document.addEventListener('click', function (e) {
+      var btn = e.target.closest('.btn-qr-code');
+      if (!btn) return;
+      e.preventDefault();
+
+      var id = btn.getAttribute('data-id');
+      document.getElementById('qrCodeContainer').innerHTML = '<div class="spinner-border spinner-border-sm"></div>';
+
+      ajax('/admin/drive/' + id + '/qr-code').then(function (data) {
+        document.getElementById('qrCodeContainer').innerHTML = data.qr_svg;
+        document.getElementById('qrCodeUrl').value = data.url;
+        new bootstrap.Modal(document.getElementById('qrCodeModal')).show();
+      }).catch(function () { showToast('Gagal generate QR.', 'error'); });
+    });
+
+    var btnCopy = document.getElementById('btnCopyQrUrl');
+    if (btnCopy) {
+      btnCopy.addEventListener('click', function () {
+        navigator.clipboard.writeText(document.getElementById('qrCodeUrl').value).then(function () { showToast('Link disalin.'); });
+      });
+    }
+  }
+
+  // ─── Text Editor ───
+
+  var currentEditorFileId = null;
+
+  function initEditor() {
+    document.addEventListener('click', function (e) {
+      var btn = e.target.closest('.btn-edit-file');
+      if (!btn) return;
+      e.preventDefault();
+
+      currentEditorFileId = btn.getAttribute('data-id');
+      document.getElementById('editorFileName').textContent = btn.getAttribute('data-name');
+      document.getElementById('editorContent').value = 'Memuat...';
+
+      ajax('/admin/drive/' + currentEditorFileId + '/content').then(function (data) {
+        document.getElementById('editorContent').value = data.content;
+        new bootstrap.Modal(document.getElementById('editorModal')).show();
+      }).catch(function () { showToast('Gagal memuat file.', 'error'); });
+    });
+
+    var btnSave = document.getElementById('btnSaveEditor');
+    if (btnSave) {
+      btnSave.addEventListener('click', function () {
+        if (!currentEditorFileId) return;
+        var content = document.getElementById('editorContent').value;
+
+        ajax('/admin/drive/' + currentEditorFileId + '/content', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ content: content })
+        }).then(function (data) {
+          showToast(data.message);
+          bootstrap.Modal.getInstance(document.getElementById('editorModal')).hide();
+        }).catch(function () { showToast('Gagal menyimpan.', 'error'); });
+      });
+    }
+  }
+
+  // ─── Folder Appearance ───
+
+  var currentFolderAppearanceId = null;
+  var selectedFolderColor = null;
+  var selectedFolderEmoji = null;
+
+  function initFolderAppearance() {
+    document.addEventListener('click', function (e) {
+      var btn = e.target.closest('.btn-folder-appearance');
+      if (!btn) return;
+      e.preventDefault();
+
+      currentFolderAppearanceId = btn.getAttribute('data-id');
+      selectedFolderColor = btn.getAttribute('data-color') || null;
+      selectedFolderEmoji = btn.getAttribute('data-emoji') || null;
+      new bootstrap.Modal(document.getElementById('folderAppearanceModal')).show();
+    });
+
+    document.querySelectorAll('.folder-color-opt').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        selectedFolderColor = this.getAttribute('data-color') || null;
+        document.querySelectorAll('.folder-color-opt').forEach(function (b) { b.style.borderColor = 'transparent'; });
+        this.style.borderColor = '#1f2937';
+      });
+    });
+
+    document.querySelectorAll('.folder-emoji-opt').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        selectedFolderEmoji = this.getAttribute('data-emoji') || null;
+        document.querySelectorAll('.folder-emoji-opt').forEach(function (b) { b.classList.remove('btn-primary'); b.classList.add('btn-outline-secondary'); });
+        this.classList.remove('btn-outline-secondary');
+        this.classList.add('btn-primary');
+      });
+    });
+
+    var btnSave = document.getElementById('btnSaveFolderAppearance');
+    if (btnSave) {
+      btnSave.addEventListener('click', function () {
+        if (!currentFolderAppearanceId) return;
+        ajax('/admin/drive/' + currentFolderAppearanceId + '/folder-appearance', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ color: selectedFolderColor, emoji: selectedFolderEmoji })
+        }).then(function (data) {
+          showToast(data.message);
+          bootstrap.Modal.getInstance(document.getElementById('folderAppearanceModal')).hide();
+          setTimeout(function () { window.location.reload(); }, 600);
+        }).catch(function () { showToast('Gagal.', 'error'); });
+      });
+    }
+  }
+
+  // ─── File Expiry ───
+
+  var currentExpiryFileId = null;
+
+  function initExpiry() {
+    document.addEventListener('click', function (e) {
+      var btn = e.target.closest('.btn-set-expiry');
+      if (!btn) return;
+      e.preventDefault();
+
+      currentExpiryFileId = btn.getAttribute('data-id');
+      var expires = btn.getAttribute('data-expires');
+      document.getElementById('expiryInput').value = expires || '';
+      new bootstrap.Modal(document.getElementById('expiryModal')).show();
+    });
+
+    var btnSet = document.getElementById('btnSetExpiry');
+    if (btnSet) {
+      btnSet.addEventListener('click', function () {
+        if (!currentExpiryFileId) return;
+        var val = document.getElementById('expiryInput').value;
+        if (!val) { showToast('Pilih tanggal.', 'warning'); return; }
+
+        ajax('/admin/drive/' + currentExpiryFileId + '/expiry', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ expires_at: val })
+        }).then(function (data) {
+          showToast(data.message);
+          bootstrap.Modal.getInstance(document.getElementById('expiryModal')).hide();
+        }).catch(function () { showToast('Gagal.', 'error'); });
+      });
+    }
+
+    var btnRemove = document.getElementById('btnRemoveExpiry');
+    if (btnRemove) {
+      btnRemove.addEventListener('click', function () {
+        if (!currentExpiryFileId) return;
+        ajax('/admin/drive/' + currentExpiryFileId + '/expiry', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ expires_at: null })
+        }).then(function (data) {
+          showToast(data.message);
+          bootstrap.Modal.getInstance(document.getElementById('expiryModal')).hide();
+        }).catch(function () { showToast('Gagal.', 'error'); });
+      });
+    }
+  }
+
+  // ─── New Text File ───
+
+  function initNewTextFile() {
+    var btn = document.getElementById('btnCreateTextFile');
+    if (!btn) return;
+
+    btn.addEventListener('click', function () {
+      var name = document.getElementById('newTextFileName').value.trim();
+      if (!name) { showToast('Masukkan nama file.', 'warning'); return; }
+
+      var urlParams = new URLSearchParams(window.location.search);
+      var folderId = urlParams.get('folder');
+
+      ajax('/admin/drive/create-text-file', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: name, content: '', parent_id: folderId })
+      }).then(function (data) {
+        showToast(data.message);
+        bootstrap.Modal.getInstance(document.getElementById('newTextFileModal')).hide();
+        setTimeout(function () { window.location.reload(); }, 600);
+      }).catch(function () { showToast('Gagal membuat file.', 'error'); });
+    });
+  }
+
+  // ─── File Request ───
+
+  function initFileRequest() {
+    var btnCreate = document.getElementById('btnCreateFileRequest');
+    if (!btnCreate) return;
+
+    btnCreate.addEventListener('click', function () {
+      var title = document.getElementById('fileRequestTitle').value.trim();
+      if (!title) { showToast('Masukkan judul.', 'warning'); return; }
+
+      var urlParams = new URLSearchParams(window.location.search);
+      var folderId = urlParams.get('folder');
+
+      ajax('/admin/drive/file-requests', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title: title,
+          description: document.getElementById('fileRequestDesc').value,
+          folder_id: folderId,
+          max_files: parseInt(document.getElementById('fileRequestMaxFiles').value) || 10,
+          max_file_size: (parseInt(document.getElementById('fileRequestMaxSize').value) || 50) * 1024,
+        })
+      }).then(function (data) {
+        showToast(data.message);
+        document.getElementById('fileRequestTitle').value = '';
+        document.getElementById('fileRequestDesc').value = '';
+        loadFileRequests();
+        // Copy URL
+        navigator.clipboard.writeText(data.url);
+        showToast('Link disalin ke clipboard.');
+      }).catch(function () { showToast('Gagal.', 'error'); });
+    });
+
+    // Load on modal open
+    var modal = document.getElementById('fileRequestModal');
+    if (modal) {
+      modal.addEventListener('shown.bs.modal', loadFileRequests);
+    }
+  }
+
+  function loadFileRequests() {
+    var container = document.getElementById('fileRequestsList');
+    if (!container) return;
+
+    ajax('/admin/drive/file-requests').then(function (requests) {
+      if (requests.length === 0) {
+        container.innerHTML = '<p class="text-muted text-sm text-center">Belum ada file request.</p>';
+        return;
+      }
+      var html = '';
+      requests.forEach(function (r) {
+        html += '<div class="d-flex justify-content-between align-items-center py-2 border-bottom">';
+        html += '<div><strong class="text-sm">' + r.title + '</strong><br><small class="text-muted">→ ' + r.folder_name + '</small></div>';
+        html += '<div class="d-flex gap-1">';
+        html += '<button class="btn btn-sm btn-outline-primary btn-copy-fr-url" data-url="' + r.url + '" title="Copy link"><i class="fa fa-copy"></i></button>';
+        html += '<button class="btn btn-sm btn-outline-danger btn-delete-fr" data-id="' + r.id + '" title="Hapus"><i class="fa fa-trash"></i></button>';
+        html += '</div></div>';
+      });
+      container.innerHTML = html;
+
+      container.querySelectorAll('.btn-copy-fr-url').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          navigator.clipboard.writeText(this.getAttribute('data-url')).then(function () { showToast('Link disalin.'); });
+        });
+      });
+
+      container.querySelectorAll('.btn-delete-fr').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          var id = this.getAttribute('data-id');
+          ajax('/admin/drive/file-requests/' + id, { method: 'DELETE' }).then(function () {
+            showToast('Dihapus.');
+            loadFileRequests();
+          });
+        });
+      });
+    });
+  }
+
+  // ─── Batch Rename ───
+
+  function initBatchRename() {
+    var btn = document.getElementById('btnBatchRename');
+    if (!btn) return;
+
+    btn.addEventListener('click', function () {
+      var pattern = document.getElementById('batchRenamePattern').value.trim();
+      var startNum = parseInt(document.getElementById('batchRenameStart').value) || 1;
+      if (!pattern) { showToast('Masukkan pattern.', 'warning'); return; }
+
+      // Get all visible file IDs
+      var ids = [];
+      document.querySelectorAll('.drive-item--file.drive-searchable').forEach(function (el) {
+        if (el.style.display !== 'none') ids.push(parseInt(el.getAttribute('data-id')));
+      });
+
+      if (ids.length === 0) { showToast('Tidak ada file.', 'warning'); return; }
+
+      ajax('/admin/drive/batch-rename', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ids: ids, pattern: pattern, start_number: startNum })
+      }).then(function (data) {
+        showToast(data.message);
+        bootstrap.Modal.getInstance(document.getElementById('batchRenameModal')).hide();
+        setTimeout(function () { window.location.reload(); }, 600);
+      }).catch(function () { showToast('Gagal.', 'error'); });
+    });
+  }
+
   // ─── Init ───
 
   document.addEventListener('DOMContentLoaded', function () {
@@ -948,5 +1254,12 @@
     initFolderPassword();
     initFolderSize();
     initUploadUrl();
+    initQrCode();
+    initEditor();
+    initFolderAppearance();
+    initExpiry();
+    initNewTextFile();
+    initFileRequest();
+    initBatchRename();
   });
 })();

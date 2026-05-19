@@ -103,6 +103,11 @@ Route::prefix('admin')->middleware(['auth', 'maintenance', 'menu.access'])->name
         Route::delete('/share/{share}', [DriveController::class, 'unshare'])->name('unshare');
         Route::get('/tags', [DriveController::class, 'tags'])->name('tags');
         Route::post('/tags', [DriveController::class, 'createTag'])->name('tags.create');
+        Route::post('/batch-rename', [DriveController::class, 'batchRename'])->name('batch-rename');
+        Route::post('/create-text-file', [DriveController::class, 'createTextFile'])->name('create-text-file');
+        Route::get('/file-requests', [DriveController::class, 'fileRequests'])->name('file-requests');
+        Route::post('/file-requests', [DriveController::class, 'createFileRequest'])->name('file-requests.create');
+        Route::delete('/file-requests/{fileRequest}', [DriveController::class, 'deleteFileRequest'])->name('file-requests.delete');
 
         Route::get('/{driveFile}/download', [DriveController::class, 'download'])->name('download');
         Route::get('/{driveFile}/preview', [DriveController::class, 'preview'])->name('preview');
@@ -128,8 +133,17 @@ Route::prefix('admin')->middleware(['auth', 'maintenance', 'menu.access'])->name
         Route::post('/{driveFile}/tags', [DriveController::class, 'toggleTag'])->name('tags.toggle');
         Route::get('/{driveFile}/tags', [DriveController::class, 'fileTags'])->name('file.tags');
         Route::get('/{driveFile}/folder-size', [DriveController::class, 'folderSize'])->name('folder-size');
+        Route::post('/{driveFile}/folder-appearance', [DriveController::class, 'updateFolderAppearance'])->name('folder-appearance');
+        Route::get('/{driveFile}/content', [DriveController::class, 'getFileContent'])->name('content');
+        Route::put('/{driveFile}/content', [DriveController::class, 'saveFileContent'])->name('content.save');
+        Route::get('/{driveFile}/qr-code', [DriveController::class, 'qrCode'])->name('qr-code');
+        Route::post('/{driveFile}/expiry', [DriveController::class, 'setExpiry'])->name('expiry');
     });
 });
 
 // Public shared file access (no auth required)
 Route::get('/shared/{token}', [DriveController::class, 'sharedAccess'])->name('drive.shared.access');
+
+// Public file request (no auth required)
+Route::get('/upload-request/{token}', [DriveController::class, 'showFileRequest'])->name('drive.file-request.show');
+Route::post('/upload-request/{token}', [DriveController::class, 'handleFileRequestUpload'])->name('drive.file-request.upload');

@@ -41,7 +41,7 @@
         <div class="drive-toolbar__left">
           <div class="drive-search">
             <i class="fa fa-search drive-search__icon"></i>
-            <input type="search" id="driveSearchInput" name="drive_search_nofill" class="form-control drive-search__input" placeholder="Cari file atau folder..." autocomplete="off" autocorrect="off" spellcheck="false" data-form-type="other">
+            <input type="search" id="driveSearchInput" class="form-control drive-search__input" placeholder="Cari file atau folder..." autocomplete="new-password" readonly onfocus="this.removeAttribute('readonly');">
           </div>
         </div>
         <div class="drive-toolbar__right">
@@ -56,6 +56,9 @@
           </div>
           <button class="btn btn-sm btn-outline-primary" data-bs-toggle="modal" data-bs-target="#newFolderModal">
             <i class="fa fa-folder-plus me-1"></i> <span class="d-none d-md-inline">Folder Baru</span>
+          </button>
+          <button class="btn btn-sm btn-outline-secondary" data-bs-toggle="modal" data-bs-target="#newTextFileModal">
+            <i class="fa fa-file-lines me-1"></i> <span class="d-none d-lg-inline">File Baru</span>
           </button>
           <button class="btn btn-sm btn-outline-info" data-bs-toggle="modal" data-bs-target="#uploadUrlModal">
             <i class="fa fa-link me-1"></i> <span class="d-none d-lg-inline">URL</span>
@@ -124,8 +127,12 @@
               @foreach ($folders as $folder)
                 <div class="drive-item drive-item--folder drive-searchable" data-id="{{ $folder->id }}" data-name="{{ $folder->name }}">
                   <a href="{{ route('admin.drive.index', ['folder' => $folder->id]) }}" class="drive-item__link">
-                    <div class="drive-item__icon">
-                      <i class="fa fa-folder text-warning fa-2x"></i>
+                    <div class="drive-item__icon" @if($folder->folder_color) style="background: {{ $folder->folder_color }}20;" @endif>
+                      @if ($folder->folder_emoji)
+                        <span style="font-size: 1.75rem;">{{ $folder->folder_emoji }}</span>
+                      @else
+                        <i class="fa fa-folder fa-2x" style="color: {{ $folder->folder_color ?: '#f59e0b' }};"></i>
+                      @endif
                     </div>
                     <div class="drive-item__name" title="{{ $folder->name }}">{{ $folder->name }}</div>
                     <div class="drive-item__meta">{{ $folder->children->count() ?? 0 }} item</div>
@@ -134,7 +141,7 @@
                     <button class="btn btn-sm btn-link text-muted p-0 btn-star" data-id="{{ $folder->id }}" title="Bintang">
                       <i class="fa{{ $folder->is_starred ? 's' : 'r' }} fa-star {{ $folder->is_starred ? 'text-warning' : '' }}"></i>
                     </button>
-                    <div class="dropdown">
+                    <div class="dropdown dropup">
                       <button class="btn btn-sm btn-link text-muted p-0" data-bs-toggle="dropdown"><i class="fa fa-ellipsis-vertical"></i></button>
                       @include('admin.drive.partials.context-menu', ['item' => $folder])
                     </div>
@@ -191,9 +198,13 @@
 
                 @foreach ($items as $item)
                   <div class="drive-list-item drive-searchable" data-name="{{ $item->name }}">
-                    <div class="drive-list-item__icon {{ $item->isFolder() ? 'drive-list-item__icon--folder' : '' }}">
+                    <div class="drive-list-item__icon {{ $item->isFolder() ? 'drive-list-item__icon--folder' : '' }}" @if($item->isFolder() && $item->folder_color) style="background: {{ $item->folder_color }}20;" @endif>
                       @if ($item->isFile() && in_array($item->extension, ['jpg', 'jpeg', 'png', 'gif', 'webp', 'svg']))
                         <img src="{{ route('admin.drive.preview', $item) }}" alt="{{ $item->name }}" loading="lazy">
+                      @elseif ($item->isFolder() && $item->folder_emoji)
+                        <span style="font-size: 1.1rem;">{{ $item->folder_emoji }}</span>
+                      @elseif ($item->isFolder())
+                        <i class="fa fa-folder" style="color: {{ $item->folder_color ?: '#f59e0b' }};"></i>
                       @else
                         <i class="fa {{ $item->icon }} {{ $item->icon_color }}"></i>
                       @endif
@@ -501,6 +512,195 @@
         <div class="modal-footer border-0 pt-0">
           <button type="button" class="btn btn-sm btn-light" data-bs-dismiss="modal">Batal</button>
           <button type="button" class="btn btn-sm btn-primary" id="btnUploadUrl"><i class="fa fa-download me-1"></i>Download & Simpan</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  {{-- QR Code Modal --}}
+  <div class="modal fade" id="qrCodeModal" tabindex="-1">
+    <div class="modal-dialog modal-sm modal-dialog-centered">
+      <div class="modal-content">
+        <div class="modal-header border-0 pb-0">
+          <h6 class="modal-title fw-bold"><i class="fa fa-qrcode me-2"></i>QR Code</h6>
+          <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+        </div>
+        <div class="modal-body text-center">
+          <div id="qrCodeContainer" class="mb-3"></div>
+          <div class="input-group input-group-sm">
+            <input type="text" id="qrCodeUrl" class="form-control" readonly>
+            <button class="btn btn-outline-primary" id="btnCopyQrUrl"><i class="fa fa-copy"></i></button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  {{-- Text Editor Modal --}}
+  <div class="modal fade" id="editorModal" tabindex="-1">
+    <div class="modal-dialog modal-xl modal-dialog-centered">
+      <div class="modal-content">
+        <div class="modal-header border-0 pb-0">
+          <h6 class="modal-title fw-bold"><i class="fa fa-pen-to-square me-2 text-primary"></i>Editor: <span id="editorFileName" class="text-primary"></span></h6>
+          <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+        </div>
+        <div class="modal-body p-0">
+          <textarea id="editorContent" style="width:100%;min-height:500px;border:none;padding:1.5rem;font-family:'JetBrains Mono',monospace,Consolas;font-size:0.82rem;resize:vertical;outline:none;background:#1e293b;color:#e2e8f0;border-radius:0 0 0.5rem 0.5rem;"></textarea>
+        </div>
+        <div class="modal-footer border-0">
+          <button type="button" class="btn btn-sm btn-light" data-bs-dismiss="modal">Batal</button>
+          <button type="button" class="btn btn-sm btn-primary" id="btnSaveEditor"><i class="fa fa-save me-1"></i>Simpan</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  {{-- Folder Appearance Modal --}}
+  <div class="modal fade" id="folderAppearanceModal" tabindex="-1">
+    <div class="modal-dialog modal-sm modal-dialog-centered">
+      <div class="modal-content">
+        <div class="modal-header border-0 pb-0">
+          <h6 class="modal-title fw-bold"><i class="fa fa-palette me-2 text-info"></i>Tampilan Folder</h6>
+          <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+        </div>
+        <div class="modal-body">
+          <div class="mb-3">
+            <label class="form-label text-sm fw-bold">Warna Folder</label>
+            <div class="d-flex flex-wrap gap-2" id="folderColorPicker">
+              <button class="btn p-0 folder-color-opt" data-color="" style="width:28px;height:28px;border-radius:50%;border:2px solid #e5e7eb;background:#f59e0b;" title="Default"></button>
+              <button class="btn p-0 folder-color-opt" data-color="#ef4444" style="width:28px;height:28px;border-radius:50%;border:2px solid transparent;background:#ef4444;"></button>
+              <button class="btn p-0 folder-color-opt" data-color="#f59e0b" style="width:28px;height:28px;border-radius:50%;border:2px solid transparent;background:#f59e0b;"></button>
+              <button class="btn p-0 folder-color-opt" data-color="#10b981" style="width:28px;height:28px;border-radius:50%;border:2px solid transparent;background:#10b981;"></button>
+              <button class="btn p-0 folder-color-opt" data-color="#3b82f6" style="width:28px;height:28px;border-radius:50%;border:2px solid transparent;background:#3b82f6;"></button>
+              <button class="btn p-0 folder-color-opt" data-color="#8b5cf6" style="width:28px;height:28px;border-radius:50%;border:2px solid transparent;background:#8b5cf6;"></button>
+              <button class="btn p-0 folder-color-opt" data-color="#ec4899" style="width:28px;height:28px;border-radius:50%;border:2px solid transparent;background:#ec4899;"></button>
+              <button class="btn p-0 folder-color-opt" data-color="#6b7280" style="width:28px;height:28px;border-radius:50%;border:2px solid transparent;background:#6b7280;"></button>
+            </div>
+          </div>
+          <div class="mb-2">
+            <label class="form-label text-sm fw-bold">Emoji</label>
+            <div class="d-flex flex-wrap gap-2" id="folderEmojiPicker">
+              <button class="btn btn-sm btn-outline-secondary folder-emoji-opt" data-emoji="">Tanpa</button>
+              <button class="btn btn-sm btn-outline-secondary folder-emoji-opt" data-emoji="📁">📁</button>
+              <button class="btn btn-sm btn-outline-secondary folder-emoji-opt" data-emoji="🏠">🏠</button>
+              <button class="btn btn-sm btn-outline-secondary folder-emoji-opt" data-emoji="💼">💼</button>
+              <button class="btn btn-sm btn-outline-secondary folder-emoji-opt" data-emoji="🎨">🎨</button>
+              <button class="btn btn-sm btn-outline-secondary folder-emoji-opt" data-emoji="📷">📷</button>
+              <button class="btn btn-sm btn-outline-secondary folder-emoji-opt" data-emoji="🎵">🎵</button>
+              <button class="btn btn-sm btn-outline-secondary folder-emoji-opt" data-emoji="📝">📝</button>
+              <button class="btn btn-sm btn-outline-secondary folder-emoji-opt" data-emoji="⭐">⭐</button>
+              <button class="btn btn-sm btn-outline-secondary folder-emoji-opt" data-emoji="🔒">🔒</button>
+              <button class="btn btn-sm btn-outline-secondary folder-emoji-opt" data-emoji="❤️">❤️</button>
+              <button class="btn btn-sm btn-outline-secondary folder-emoji-opt" data-emoji="🚀">🚀</button>
+            </div>
+          </div>
+        </div>
+        <div class="modal-footer border-0 pt-0">
+          <button type="button" class="btn btn-sm btn-primary" id="btnSaveFolderAppearance">Simpan</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  {{-- Expiry Modal --}}
+  <div class="modal fade" id="expiryModal" tabindex="-1">
+    <div class="modal-dialog modal-sm modal-dialog-centered">
+      <div class="modal-content">
+        <div class="modal-header border-0 pb-0">
+          <h6 class="modal-title fw-bold"><i class="fa fa-hourglass-half me-2 text-warning"></i>Set Kadaluarsa</h6>
+          <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+        </div>
+        <div class="modal-body">
+          <p class="text-sm text-muted">File akan otomatis dihapus setelah tanggal ini.</p>
+          <input type="datetime-local" id="expiryInput" class="form-control form-control-sm">
+        </div>
+        <div class="modal-footer border-0 pt-0">
+          <button type="button" class="btn btn-sm btn-outline-danger" id="btnRemoveExpiry">Hapus Kadaluarsa</button>
+          <button type="button" class="btn btn-sm btn-primary" id="btnSetExpiry">Simpan</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  {{-- Batch Rename Modal --}}
+  <div class="modal fade" id="batchRenameModal" tabindex="-1">
+    <div class="modal-dialog modal-dialog-centered">
+      <div class="modal-content">
+        <div class="modal-header border-0 pb-0">
+          <h6 class="modal-title fw-bold"><i class="fa fa-pen me-2 text-primary"></i>Batch Rename</h6>
+          <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+        </div>
+        <div class="modal-body">
+          <div class="mb-3">
+            <label class="form-label text-sm fw-bold">Pattern</label>
+            <input type="text" id="batchRenamePattern" class="form-control form-control-sm" placeholder="Foto Liburan - {N}">
+            <small class="text-muted">{n} = nomor, {N} = nomor 3 digit, {name} = nama asli, {ext} = ekstensi</small>
+          </div>
+          <div class="mb-3">
+            <label class="form-label text-sm fw-bold">Mulai dari nomor</label>
+            <input type="number" id="batchRenameStart" class="form-control form-control-sm" value="1" min="0">
+          </div>
+        </div>
+        <div class="modal-footer border-0 pt-0">
+          <button type="button" class="btn btn-sm btn-light" data-bs-dismiss="modal">Batal</button>
+          <button type="button" class="btn btn-sm btn-primary" id="btnBatchRename">Rename</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  {{-- File Request Modal --}}
+  <div class="modal fade" id="fileRequestModal" tabindex="-1">
+    <div class="modal-dialog modal-dialog-centered">
+      <div class="modal-content">
+        <div class="modal-header border-0 pb-0">
+          <h6 class="modal-title fw-bold"><i class="fa fa-inbox me-2 text-success"></i>File Request (Upload Link)</h6>
+          <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+        </div>
+        <div class="modal-body">
+          <div class="mb-3">
+            <label class="form-label text-sm fw-bold">Judul</label>
+            <input type="text" id="fileRequestTitle" class="form-control form-control-sm" placeholder="Kirim dokumen ke saya">
+          </div>
+          <div class="mb-3">
+            <label class="form-label text-sm fw-bold">Deskripsi (opsional)</label>
+            <textarea id="fileRequestDesc" class="form-control form-control-sm" rows="2" placeholder="Instruksi untuk pengirim..."></textarea>
+          </div>
+          <div class="row">
+            <div class="col-6 mb-3">
+              <label class="form-label text-sm fw-bold">Maks file</label>
+              <input type="number" id="fileRequestMaxFiles" class="form-control form-control-sm" value="10" min="1" max="100">
+            </div>
+            <div class="col-6 mb-3">
+              <label class="form-label text-sm fw-bold">Maks ukuran (MB)</label>
+              <input type="number" id="fileRequestMaxSize" class="form-control form-control-sm" value="50" min="1" max="100">
+            </div>
+          </div>
+          <button class="btn btn-sm btn-primary w-100" id="btnCreateFileRequest"><i class="fa fa-plus me-1"></i>Buat Upload Link</button>
+          <hr>
+          <div id="fileRequestsList" style="max-height:200px;overflow-y:auto;">
+            <p class="text-muted text-sm text-center">Memuat...</p>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  {{-- New Text File Modal --}}
+  <div class="modal fade" id="newTextFileModal" tabindex="-1">
+    <div class="modal-dialog modal-sm modal-dialog-centered">
+      <div class="modal-content">
+        <div class="modal-header border-0 pb-0">
+          <h6 class="modal-title fw-bold"><i class="fa fa-file-lines me-2 text-primary"></i>File Baru</h6>
+          <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+        </div>
+        <div class="modal-body">
+          <input type="text" id="newTextFileName" class="form-control form-control-sm" placeholder="catatan.md">
+          <small class="text-muted">Ekstensi: .txt, .md, .json, .html, .css, .js, dll</small>
+        </div>
+        <div class="modal-footer border-0 pt-0">
+          <button type="button" class="btn btn-sm btn-light" data-bs-dismiss="modal">Batal</button>
+          <button type="button" class="btn btn-sm btn-primary" id="btnCreateTextFile">Buat</button>
         </div>
       </div>
     </div>
