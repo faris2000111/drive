@@ -62,6 +62,7 @@ class SiteSettingController extends Controller
             'maintenance_mode' => ['nullable', 'boolean'],
             'footer_layout' => ['nullable', 'string', Rule::in(['classic', 'minimal', 'split'])],
             'navbar_layout' => ['nullable', 'string', Rule::in(['classic', 'minimal', 'branded'])],
+            'drive_max_storage_gb' => ['nullable', 'numeric', 'min:1', 'max:1000'],
         ]);
 
         // Handle file uploads
@@ -78,6 +79,12 @@ class SiteSettingController extends Controller
         $validated['maintenance_mode'] = $request->boolean('maintenance_mode');
         $validated['footer_layout'] = $validated['footer_layout'] ?? $setting->footer_layout ?? 'classic';
         $validated['navbar_layout'] = $validated['navbar_layout'] ?? $setting->navbar_layout ?? 'classic';
+
+        // Convert drive storage from GB to bytes
+        if (isset($validated['drive_max_storage_gb'])) {
+            $validated['drive_max_storage'] = (int) ($validated['drive_max_storage_gb'] * 1073741824);
+            unset($validated['drive_max_storage_gb']);
+        }
 
         // Map ai_system_prompt to chatbot_system_prompt column
         if (array_key_exists('ai_system_prompt', $validated)) {

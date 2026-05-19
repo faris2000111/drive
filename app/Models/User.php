@@ -24,6 +24,11 @@ class User extends Authenticatable
         return $this->belongsTo(\App\Models\Role::class);
     }
 
+    public function driveFiles(): \Illuminate\Database\Eloquent\Relations\HasMany
+    {
+        return $this->hasMany(\App\Models\DriveFile::class);
+    }
+
     // ─── Helpers ───
 
     /**

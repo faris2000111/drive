@@ -52,6 +52,7 @@
       ['id' => 'seo', 'icon' => 'fa-magnifying-glass-chart', 'label' => 'SEO'],
       ['id' => 'ai', 'icon' => 'fa-robot', 'label' => 'AI Settings'],
       ['id' => 'appearance', 'icon' => 'fa-palette', 'label' => 'Tampilan'],
+      ['id' => 'drive', 'icon' => 'fa-hard-drive', 'label' => 'Drive'],
       ['id' => 'maintenance', 'icon' => 'fa-screwdriver-wrench', 'label' => 'Maintenance'],
     ];
     $activeTab = old('_tab', request()->query('tab', 'identity'));
@@ -329,6 +330,54 @@
                     <option value="minimal" {{ $currentFooter === 'minimal' ? 'selected' : '' }}>Minimal</option>
                     <option value="split" {{ $currentFooter === 'split' ? 'selected' : '' }}>Split</option>
                   </select>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        {{-- Drive --}}
+        <section class="settings-section {{ $activeTab === 'drive' ? 'is-active' : '' }}" id="tab-drive">
+          <div class="card section-card border-0 shadow-sm">
+            <div class="card-header">
+              <h5><span class="header-icon" style="--icon-from:#06b6d4;--icon-to:#0e7490"><i class="fa fa-hard-drive"></i></span> Drive Storage</h5>
+            </div>
+            <div class="card-body">
+              <div class="row">
+                <div class="col-md-6 mb-3">
+                  <label class="form-label fw-bold">Maksimal Penyimpanan per User</label>
+                  @php
+                    $currentMax = old('drive_max_storage_gb', ($setting->drive_max_storage ?? 5368709120) / 1073741824);
+                  @endphp
+                  <div class="input-group">
+                    <input type="number" name="drive_max_storage_gb" class="form-control @error('drive_max_storage_gb') is-invalid @enderror"
+                           value="{{ $currentMax }}" min="1" max="1000" step="1">
+                    <span class="input-group-text">GB</span>
+                  </div>
+                  <small class="text-muted">Batas maksimal penyimpanan untuk setiap user. Default: 5 GB.</small>
+                  @error('drive_max_storage_gb')<div class="invalid-feedback d-block">{{ $message }}</div>@enderror
+                </div>
+                <div class="col-md-6 mb-3">
+                  <label class="form-label fw-bold">Info Penyimpanan</label>
+                  @php
+                    $totalAllUsers = \App\Models\DriveFile::where('type', 'file')->sum('size');
+                    $totalFiles = \App\Models\DriveFile::where('type', 'file')->count();
+                    $totalFolders = \App\Models\DriveFile::where('type', 'folder')->count();
+                  @endphp
+                  <div class="p-3 rounded" style="background: #f8f9fa;">
+                    <div class="d-flex justify-content-between mb-1">
+                      <small class="text-muted">Total penyimpanan terpakai:</small>
+                      <small class="fw-bold">{{ number_format($totalAllUsers / 1073741824, 2) }} GB</small>
+                    </div>
+                    <div class="d-flex justify-content-between mb-1">
+                      <small class="text-muted">Total file:</small>
+                      <small class="fw-bold">{{ number_format($totalFiles) }}</small>
+                    </div>
+                    <div class="d-flex justify-content-between">
+                      <small class="text-muted">Total folder:</small>
+                      <small class="fw-bold">{{ number_format($totalFolders) }}</small>
+                    </div>
+                  </div>
                 </div>
               </div>
             </div>

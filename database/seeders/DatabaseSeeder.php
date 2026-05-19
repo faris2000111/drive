@@ -88,6 +88,17 @@ class DatabaseSeeder extends Seeder
         ]);
 
         AdminMenu::create([
+            'label' => 'Drive',
+            'slug' => 'drive',
+            'icon' => 'fa-hard-drive',
+            'icon_gradient' => 'info',
+            'route_name' => 'admin.drive.index',
+            'section_id' => $overview->id,
+            'order' => 2,
+            'is_system' => true,
+        ]);
+
+        AdminMenu::create([
             'label' => 'Pengaturan',
             'slug' => 'settings',
             'icon' => 'fa-gear',
