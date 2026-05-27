@@ -1,11 +1,15 @@
-{{-- Sidebar Entry Point — loads menu data, includes both desktop & mobile versions --}}
 @php
     use App\Models\AdminMenu;
     use Illuminate\Support\Facades\Schema;
 
     $sitePublicUrl = url('/');
+
+    // Load dynamic menus from database, filtered by user role
     $menuTree = Schema::hasTable('admin_menus') ? AdminMenu::getMenuTree(auth()->user()) : [];
 @endphp
 
-@include('admin.template.sidebar-desktop', ['sidebarId' => 'desktop', 'menuTree' => $menuTree])
-@include('admin.template.sidebar-mobile', ['sidebarId' => 'mobile', 'menuTree' => $menuTree])
+{{-- Desktop Sidebar (xl+) --}}
+@include('admin.template.sidebar-desktop')
+
+{{-- Mobile Sidebar (<xl) --}}
+@include('admin.template.sidebar-mobile')

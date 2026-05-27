@@ -1,4 +1,4 @@
-{{-- Shared menu items — included by both desktop & mobile sidebars --}}
+{{-- Shared menu items partial (used by both desktop and mobile sidebars) --}}
 @forelse ($menuTree as $section => $items)
   <div class="admin-sidenav__section">
     <span class="admin-sidenav__section-title">{{ $section }}</span>
@@ -11,7 +11,7 @@
       @endphp
 
       @if ($hasChildren)
-        @php $collapseId = ($sidebarId ?? 'desktop') . '-submenu-' . $menu->id; @endphp
+        @php $collapseId = 'submenu-' . $menu->id . '-' . Str::random(4); @endphp
         <a class="admin-sidenav__link admin-sidenav__link--parent {{ $isMenuActive ? 'is-active' : '' }}"
            data-bs-toggle="collapse"
            href="#{{ $collapseId }}"
