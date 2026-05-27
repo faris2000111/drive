@@ -375,7 +375,6 @@ table.dataTable.admin-dt tbody td .text-truncate-2 {
  */
 aside.admin-sidenav.navbar.navbar-vertical,
 .admin-sidenav {
-  display: flex !important;
   flex-direction: column !important;
   flex-wrap: nowrap !important;
   align-items: stretch !important;
@@ -388,17 +387,60 @@ aside.admin-sidenav.navbar.navbar-vertical,
 
 .admin-sidenav > * { width: 100%; }
 
-/* On mobile (<xl) the sidebar slides in from the left when toggled.
- * Keep Argon's translate animation intact and add a backdrop. */
-@media (max-width: 1199.98px) {
-  aside.admin-sidenav.navbar.navbar-vertical {
-    transform: translateX(calc(-100% - 1.5rem));
-    transition: transform 0.25s ease;
-    z-index: 1080;
+/* ----- Desktop sidebar: always visible ≥ xl ----- */
+.admin-sidenav--desktop {
+  /* Uses Bootstrap d-none d-xl-flex for visibility */
+}
+
+@media (min-width: 1200px) {
+  .admin-sidenav--desktop {
+    display: flex !important;
+    flex-direction: column !important;
   }
-  body.g-sidenav-pinned aside.admin-sidenav.navbar.navbar-vertical {
-    transform: translateX(0);
+}
+
+/* ----- Mobile sidebar: off-canvas overlay < xl ----- */
+.admin-sidenav--mobile {
+  display: flex !important;
+  flex-direction: column !important;
+  transform: translateX(calc(-100% - 1.5rem));
+  transition: transform 0.25s cubic-bezier(0.4, 0, 0.2, 1);
+  z-index: 1080;
+}
+
+.admin-sidenav--mobile.is-open {
+  transform: translateX(0);
+}
+
+@media (min-width: 1200px) {
+  .admin-sidenav--mobile {
+    display: none !important;
   }
+}
+
+/* Close button inside mobile sidebar */
+.admin-sidenav__close {
+  position: absolute;
+  top: 0.85rem;
+  right: 0.85rem;
+  width: 32px;
+  height: 32px;
+  border-radius: 0.5rem;
+  border: 0;
+  background: rgba(245, 54, 92, 0.1);
+  color: #c92a52;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.85rem;
+  cursor: pointer;
+  transition: background 0.15s ease, transform 0.15s ease;
+  z-index: 10;
+}
+
+.admin-sidenav__close:hover {
+  background: rgba(245, 54, 92, 0.2);
+  transform: scale(1.05);
 }
 
 /* Backdrop for the mobile sidebar overlay */
@@ -413,13 +455,9 @@ aside.admin-sidenav.navbar.navbar-vertical,
   z-index: 1079; /* just below the sidebar */
 }
 
-body.g-sidenav-pinned .admin-sidenav-backdrop {
+.admin-sidenav-backdrop.is-visible {
   opacity: 1;
   pointer-events: auto;
-}
-
-@media (min-width: 1200px) {
-  .admin-sidenav-backdrop { display: none; }
 }
 
 .mobile-sidenav-toggle {
@@ -446,13 +484,13 @@ body.g-sidenav-pinned .admin-sidenav-backdrop {
   transition: transform 0.2s ease, opacity 0.2s ease;
 }
 
-body.g-sidenav-pinned .mobile-sidenav-toggle .sidenav-toggler-line:nth-child(1) {
+.mobile-sidenav-toggle.is-active .sidenav-toggler-line:nth-child(1) {
   transform: translateY(6px) rotate(45deg);
 }
-body.g-sidenav-pinned .mobile-sidenav-toggle .sidenav-toggler-line:nth-child(2) {
+.mobile-sidenav-toggle.is-active .sidenav-toggler-line:nth-child(2) {
   opacity: 0;
 }
-body.g-sidenav-pinned .mobile-sidenav-toggle .sidenav-toggler-line:nth-child(3) {
+.mobile-sidenav-toggle.is-active .sidenav-toggler-line:nth-child(3) {
   transform: translateY(-6px) rotate(-45deg);
 }
 

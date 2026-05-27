@@ -11,8 +11,8 @@
 <script src="https://cdn.datatables.net/responsive/2.5.0/js/responsive.bootstrap5.min.js"></script>
 <script>
   var win = navigator.platform.indexOf('Win') > -1;
-  if (win && document.querySelector('#sidenav-scrollbar')) {
-    Scrollbar.init(document.querySelector('#sidenav-scrollbar'), { damping: '0.5' });
+  if (win && document.querySelector('#sidenav-desktop .admin-sidenav__body')) {
+    Scrollbar.init(document.querySelector('#sidenav-desktop .admin-sidenav__body'), { damping: '0.5' });
   }
 </script>
 <script>
@@ -43,37 +43,58 @@
   })();
 </script>
 <script>
-  // Sidebar toggle for mobile
+  // Mobile sidebar toggle
   (function () {
     document.addEventListener('DOMContentLoaded', function () {
       var toggle = document.getElementById('iconNavbarSidenav');
-      var iconClose = document.getElementById('iconSidenav');
-      var sidenav = document.getElementById('sidenav-main');
+      var closeBtn = document.getElementById('mobileSidenavClose');
+      var sidenav = document.getElementById('sidenav-mobile');
+      var backdrop = document.getElementById('mobileSidenavBackdrop');
       if (!sidenav) return;
 
-      var backdrop = document.createElement('div');
-      backdrop.className = 'admin-sidenav-backdrop';
-      document.body.appendChild(backdrop);
+      function openSidebar() {
+        sidenav.classList.add('is-open');
+        sidenav.setAttribute('aria-hidden', 'false');
+        if (backdrop) backdrop.classList.add('is-visible');
+        if (toggle) toggle.classList.add('is-active');
+      }
 
-      function close() { document.body.classList.remove('g-sidenav-pinned'); }
+      function closeSidebar() {
+        sidenav.classList.remove('is-open');
+        sidenav.setAttribute('aria-hidden', 'true');
+        if (backdrop) backdrop.classList.remove('is-visible');
+        if (toggle) toggle.classList.remove('is-active');
+      }
+
       function toggleSidebar(e) {
         if (e) e.preventDefault();
-        document.body.classList.toggle('g-sidenav-pinned');
+        if (sidenav.classList.contains('is-open')) {
+          closeSidebar();
+        } else {
+          openSidebar();
+        }
       }
 
       if (toggle) toggle.addEventListener('click', toggleSidebar);
-      if (iconClose) iconClose.addEventListener('click', close);
-      backdrop.addEventListener('click', close);
+      if (closeBtn) closeBtn.addEventListener('click', closeSidebar);
+      if (backdrop) backdrop.addEventListener('click', closeSidebar);
 
+      // Close sidebar when clicking a nav link (mobile)
       sidenav.querySelectorAll('a.admin-sidenav__link:not([data-bs-toggle]), a.admin-sidenav__sublink')
         .forEach(function (link) {
-          link.addEventListener('click', function () {
-            if (window.matchMedia('(max-width: 1199.98px)').matches) close();
-          });
+          link.addEventListener('click', closeSidebar);
         });
 
+      // Close sidebar on resize to desktop
       window.addEventListener('resize', function () {
-        if (window.matchMedia('(min-width: 1200px)').matches) close();
+        if (window.matchMedia('(min-width: 1200px)').matches) closeSidebar();
+      });
+
+      // Close on Escape key
+      document.addEventListener('keydown', function (e) {
+        if (e.key === 'Escape' && sidenav.classList.contains('is-open')) {
+          closeSidebar();
+        }
       });
     });
   })();
