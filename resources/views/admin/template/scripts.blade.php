@@ -11,8 +11,8 @@
 <script src="https://cdn.datatables.net/responsive/2.5.0/js/responsive.bootstrap5.min.js"></script>
 <script>
   var win = navigator.platform.indexOf('Win') > -1;
-  if (win && document.querySelector('#sidenav-desktop .admin-sidenav__body')) {
-    Scrollbar.init(document.querySelector('#sidenav-desktop .admin-sidenav__body'), { damping: '0.5' });
+  if (win && document.querySelector('#sidenav-scrollbar')) {
+    Scrollbar.init(document.querySelector('#sidenav-scrollbar'), { damping: '0.5' });
   }
 </script>
 <script>
@@ -43,58 +43,52 @@
   })();
 </script>
 <script>
-  // Mobile sidebar toggle
+  // Mobile bottom-nav menu panel
   (function () {
     document.addEventListener('DOMContentLoaded', function () {
-      var toggle = document.getElementById('iconNavbarSidenav');
-      var closeBtn = document.getElementById('mobileSidenavClose');
-      var sidenav = document.getElementById('sidenav-mobile');
-      var backdrop = document.getElementById('mobileSidenavBackdrop');
-      if (!sidenav) return;
+      var toggle = document.getElementById('mobileMenuToggle');
+      var panel = document.getElementById('mobileMenuPanel');
+      var overlay = document.getElementById('mobileMenuOverlay');
+      var closeBtn = document.getElementById('mobileMenuClose');
 
-      function openSidebar() {
-        sidenav.classList.add('is-open');
-        sidenav.setAttribute('aria-hidden', 'false');
-        if (backdrop) backdrop.classList.add('is-visible');
-        if (toggle) toggle.classList.add('is-active');
+      if (!toggle || !panel || !overlay) return;
+
+      function openMenu() {
+        panel.classList.add('is-open');
+        overlay.classList.add('is-open');
+        document.body.classList.add('mobile-menu-open');
       }
 
-      function closeSidebar() {
-        sidenav.classList.remove('is-open');
-        sidenav.setAttribute('aria-hidden', 'true');
-        if (backdrop) backdrop.classList.remove('is-visible');
-        if (toggle) toggle.classList.remove('is-active');
+      function closeMenu() {
+        panel.classList.remove('is-open');
+        overlay.classList.remove('is-open');
+        document.body.classList.remove('mobile-menu-open');
       }
 
-      function toggleSidebar(e) {
-        if (e) e.preventDefault();
-        if (sidenav.classList.contains('is-open')) {
-          closeSidebar();
-        } else {
-          openSidebar();
-        }
-      }
+      toggle.addEventListener('click', openMenu);
+      overlay.addEventListener('click', closeMenu);
+      if (closeBtn) closeBtn.addEventListener('click', closeMenu);
 
-      if (toggle) toggle.addEventListener('click', toggleSidebar);
-      if (closeBtn) closeBtn.addEventListener('click', closeSidebar);
-      if (backdrop) backdrop.addEventListener('click', closeSidebar);
-
-      // Close sidebar when clicking a nav link (mobile)
-      sidenav.querySelectorAll('a.admin-sidenav__link:not([data-bs-toggle]), a.admin-sidenav__sublink')
-        .forEach(function (link) {
-          link.addEventListener('click', closeSidebar);
-        });
-
-      // Close sidebar on resize to desktop
-      window.addEventListener('resize', function () {
-        if (window.matchMedia('(min-width: 1200px)').matches) closeSidebar();
+      panel.querySelectorAll('a.admin-sidenav__link:not([data-bs-toggle]), a.admin-sidenav__sublink').forEach(function (link) {
+        link.addEventListener('click', closeMenu);
       });
 
-      // Close on Escape key
+      var startY = 0;
+      panel.addEventListener('touchstart', function (e) {
+        startY = e.touches[0].clientY;
+      }, { passive: true });
+
+      panel.addEventListener('touchmove', function (e) {
+        var diff = e.touches[0].clientY - startY;
+        if (diff > 80) closeMenu();
+      }, { passive: true });
+
+      window.addEventListener('resize', function () {
+        if (window.matchMedia('(min-width: 1200px)').matches) closeMenu();
+      });
+
       document.addEventListener('keydown', function (e) {
-        if (e.key === 'Escape' && sidenav.classList.contains('is-open')) {
-          closeSidebar();
-        }
+        if (e.key === 'Escape') closeMenu();
       });
     });
   })();

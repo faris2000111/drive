@@ -20,8 +20,8 @@
       <h6 class="font-weight-bolder text-white mb-0">@yield('page_title', 'Dashboard')</h6>
     </nav>
 
-    {{-- Mobile sidebar toggle --}}
-    <a href="javascript:;" id="iconNavbarSidenav" class="nav-link text-white p-0 d-xl-none mobile-sidenav-toggle" aria-label="Buka menu">
+    {{-- Mobile menu uses bottom navigation --}}
+    <a href="javascript:;" id="iconNavbarSidenav" class="nav-link text-white p-0 d-none" aria-label="Buka menu">
       <div class="sidenav-toggler-inner">
         <i class="sidenav-toggler-line"></i>
         <i class="sidenav-toggler-line"></i>
