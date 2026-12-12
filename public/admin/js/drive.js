@@ -114,12 +114,14 @@
     });
   }
 
-  // ─── Upload (Chunked for unlimited file size) ───
+  // ─── Upload (Parallel Chunked for maximum speed & unlimited file size) ───
 
   var metaChunkSize = parseInt(document.querySelector('meta[name="drive-chunk-size"]')?.content || '', 10);
   var CHUNK_SIZE = (metaChunkSize && metaChunkSize >= 262144) ? metaChunkSize : (4 * 1024 * 1024);
+  var CHUNK_CONCURRENCY = 5;
   var MAX_CHUNK_RETRIES = 3;
   var CHUNK_TIMEOUT_MS = 120000;
+  var COMPLETE_TIMEOUT_MS = 600000;
   var activeUploadController = null;
 
   function formatFileSize(bytes) {
@@ -153,17 +155,27 @@
     return fallback + (xhr.status ? ' (HTTP ' + xhr.status + ')' : '');
   }
 
-  function sendChunkRequest(endpoint, formData, controller, onChunkProgress) {
+  function sendChunkRequest(endpoint, formData, controller, onChunkProgress, timeoutMs) {
     return new Promise(function (resolve, reject) {
       if (controller && controller.aborted) {
         return reject({ aborted: true });
       }
 
       var xhr = new XMLHttpRequest();
-      if (controller) controller.currentXhr = xhr;
+      if (controller) {
+        if (!controller.activeXhrs) controller.activeXhrs = [];
+        controller.activeXhrs.push(xhr);
+      }
+
+      function detachXhr() {
+        if (controller && controller.activeXhrs) {
+          var pos = controller.activeXhrs.indexOf(xhr);
+          if (pos !== -1) controller.activeXhrs.splice(pos, 1);
+        }
+      }
 
       xhr.open('POST', endpoint);
-      xhr.timeout = CHUNK_TIMEOUT_MS;
+      xhr.timeout = timeoutMs || CHUNK_TIMEOUT_MS;
       xhr.setRequestHeader('X-CSRF-TOKEN', csrfToken);
       xhr.setRequestHeader('Accept', 'application/json');
       xhr.setRequestHeader('X-Requested-With', 'XMLHttpRequest');
@@ -175,7 +187,7 @@
       });
 
       xhr.addEventListener('load', function () {
-        if (controller && controller.currentXhr === xhr) controller.currentXhr = null;
+        detachXhr();
         if (xhr.status >= 200 && xhr.status < 300) {
           try {
             resolve(JSON.parse(xhr.responseText));
@@ -191,19 +203,19 @@
       });
 
       xhr.addEventListener('timeout', function () {
-        if (controller && controller.currentXhr === xhr) controller.currentXhr = null;
+        detachXhr();
         console.error('[Drive Upload] Request timed out:', endpoint);
         reject({ retryable: true, message: 'Waktu tunggu server habis (timeout).' });
       });
 
       xhr.addEventListener('error', function () {
-        if (controller && controller.currentXhr === xhr) controller.currentXhr = null;
+        detachXhr();
         console.error('[Drive Upload] Network error:', endpoint);
         reject({ retryable: true, message: 'Koneksi terputus saat mengupload.' });
       });
 
       xhr.addEventListener('abort', function () {
-        if (controller && controller.currentXhr === xhr) controller.currentXhr = null;
+        detachXhr();
         reject({ aborted: true });
       });
 
@@ -211,56 +223,54 @@
     });
   }
 
-  function uploadFileInChunks(file, endpoint, cancelEndpoint, extraFields, controller, onProgress) {
+  function uploadFileInChunks(file, chunkEndpoint, completeEndpoint, cancelEndpoint, extraFields, controller, onProgress, onMerging) {
     var uploadId = generateUploadId();
     var totalSize = file.size;
     var totalChunks = Math.max(1, Math.ceil(totalSize / CHUNK_SIZE));
-    var chunkIndex = 0;
+    var chunkLoaded = new Array(totalChunks).fill(0);
+    var completedChunks = 0;
+    var nextChunkIdx = 0;
+    var failedError = null;
 
     if (controller) {
       controller.activeUploadId = uploadId;
       controller.cancelEndpoint = cancelEndpoint;
     }
 
-    function sendNextChunk() {
-      if (controller && controller.aborted) {
-        return Promise.reject({ aborted: true });
-      }
+    function reportProgress() {
+      if (typeof onProgress !== 'function') return;
+      var sum = 0;
+      for (var i = 0; i < totalChunks; i++) sum += chunkLoaded[i];
+      onProgress(Math.min(totalSize, sum), totalSize, completedChunks, totalChunks);
+    }
 
-      var start = chunkIndex * CHUNK_SIZE;
+    function uploadSingleChunk(idx) {
+      var start = idx * CHUNK_SIZE;
       var end = Math.min(totalSize, start + CHUNK_SIZE);
       var blob = file.slice(start, end);
       var chunkBytes = end - start;
       var attempt = 0;
 
       function tryUpload() {
+        if (failedError || (controller && controller.aborted)) {
+          return Promise.reject(failedError || { aborted: true });
+        }
+
         var formData = new FormData();
         formData.append('upload_id', uploadId);
         formData.append('chunk', blob, file.name);
-        formData.append('chunk_index', String(chunkIndex));
-        formData.append('chunk_offset', String(start));
+        formData.append('chunk_index', String(idx));
         formData.append('total_chunks', String(totalChunks));
-        formData.append('total_size', String(totalSize));
-        formData.append('filename', file.name);
-        formData.append('mime_type', file.type || 'application/octet-stream');
 
-        if (extraFields) {
-          Object.keys(extraFields).forEach(function (key) {
-            if (extraFields[key] !== null && extraFields[key] !== undefined && extraFields[key] !== '') {
-              formData.append(key, String(extraFields[key]));
-            }
-          });
-        }
-
-        return sendChunkRequest(endpoint, formData, controller, function (loaded, total) {
-          if (typeof onProgress === 'function') {
-            var ratio = total > 0 ? Math.min(1, loaded / total) : 1;
-            var fileUploaded = Math.min(totalSize, start + Math.round(chunkBytes * ratio));
-            onProgress(fileUploaded, totalSize, chunkIndex + 1, totalChunks);
-          }
-        }).catch(function (err) {
+        return sendChunkRequest(chunkEndpoint, formData, controller, function (loaded, total) {
+          var ratio = total > 0 ? Math.min(1, loaded / total) : 1;
+          chunkLoaded[idx] = Math.round(chunkBytes * ratio);
+          reportProgress();
+        }, CHUNK_TIMEOUT_MS).catch(function (err) {
+          chunkLoaded[idx] = 0;
+          reportProgress();
           if (err && err.aborted) throw err;
-          if (err && err.retryable && attempt < MAX_CHUNK_RETRIES) {
+          if (!failedError && err && err.retryable && attempt < MAX_CHUNK_RETRIES) {
             attempt++;
             var delayMs = attempt * 1500;
             return new Promise(function (res) { setTimeout(res, delayMs); }).then(tryUpload);
@@ -269,22 +279,69 @@
         });
       }
 
-      return tryUpload().then(function (data) {
-        if (typeof onProgress === 'function') {
-          onProgress(end, totalSize, chunkIndex + 1, totalChunks);
+      return tryUpload().then(function () {
+        chunkLoaded[idx] = chunkBytes;
+        completedChunks++;
+        reportProgress();
+      });
+    }
+
+    function worker() {
+      if (failedError || (controller && controller.aborted)) {
+        return Promise.resolve();
+      }
+      if (nextChunkIdx >= totalChunks) {
+        return Promise.resolve();
+      }
+      var idx = nextChunkIdx++;
+      return uploadSingleChunk(idx).then(worker).catch(function (err) {
+        if (!failedError) {
+          failedError = err;
+          if (controller && controller.activeXhrs) {
+            controller.activeXhrs.slice().forEach(function (x) { try { x.abort(); } catch (e) {} });
+          }
         }
-        chunkIndex++;
-        if (chunkIndex < totalChunks) {
-          return sendNextChunk();
-        }
+      });
+    }
+
+    var workerCount = Math.min(CHUNK_CONCURRENCY, totalChunks);
+    var workers = [];
+    for (var w = 0; w < workerCount; w++) {
+      workers.push(worker());
+    }
+
+    return Promise.all(workers).then(function () {
+      if (controller && controller.aborted) {
+        return Promise.reject({ aborted: true });
+      }
+      if (failedError) {
+        return Promise.reject(failedError);
+      }
+
+      if (typeof onMerging === 'function') onMerging();
+
+      var completeData = new FormData();
+      completeData.append('upload_id', uploadId);
+      completeData.append('total_chunks', String(totalChunks));
+      completeData.append('total_size', String(totalSize));
+      completeData.append('filename', file.name);
+      completeData.append('mime_type', file.type || 'application/octet-stream');
+
+      if (extraFields) {
+        Object.keys(extraFields).forEach(function (key) {
+          if (extraFields[key] !== null && extraFields[key] !== undefined && extraFields[key] !== '') {
+            completeData.append(key, String(extraFields[key]));
+          }
+        });
+      }
+
+      return sendChunkRequest(completeEndpoint, completeData, controller, null, COMPLETE_TIMEOUT_MS).then(function (data) {
         if (controller && controller.activeUploadId === uploadId) {
           controller.activeUploadId = null;
         }
         return data;
       });
-    }
-
-    return sendNextChunk();
+    });
   }
 
   function initUpload() {
@@ -303,8 +360,10 @@
       btnCancelUpload.addEventListener('click', function () {
         if (!activeUploadController) return;
         activeUploadController.aborted = true;
-        if (activeUploadController.currentXhr) {
-          activeUploadController.currentXhr.abort();
+        if (activeUploadController.activeXhrs) {
+          activeUploadController.activeXhrs.slice().forEach(function (x) {
+            try { x.abort(); } catch (e) {}
+          });
         }
         if (activeUploadController.activeUploadId && activeUploadController.cancelEndpoint) {
           var fd = new FormData();
@@ -380,7 +439,7 @@
     var folderId = urlParams.get('folder');
     var extraFields = folderId ? { parent_id: folderId } : {};
 
-    var controller = { aborted: false, currentXhr: null, activeUploadId: null, cancelEndpoint: null };
+    var controller = { aborted: false, activeXhrs: [], activeUploadId: null, cancelEndpoint: null };
     activeUploadController = controller;
 
     if (progressEl) progressEl.classList.remove('d-none');
@@ -389,6 +448,8 @@
     if (progressSubText) progressSubText.textContent = '0 B / ' + formatFileSize(totalBytesAll);
     if (progressSpeedText) progressSpeedText.textContent = '';
 
+    var speedSamples = [{ time: startedAt, bytes: 0 }];
+    var lastSpeedRender = 0;
     var uploadedCount = 0;
     var chain = Promise.resolve();
 
@@ -399,10 +460,11 @@
         return uploadFileInChunks(
           file,
           driveUrl('/upload-chunk'),
+          driveUrl('/upload-chunk/complete'),
           driveUrl('/upload-chunk/cancel'),
           extraFields,
           controller,
-          function (fileLoaded, fileTotal, partNum, partTotal) {
+          function (fileLoaded, fileTotal, partDone, partTotal) {
             var overallLoaded = completedBytesBefore + fileLoaded;
             var pct = totalBytesAll > 0 ? Math.min(100, Math.round((overallLoaded / totalBytesAll) * 100)) : 100;
             var prefix = files.length > 1 ? '(' + (idx + 1) + '/' + files.length + ') ' : '';
@@ -411,19 +473,33 @@
             if (progressText) progressText.textContent = prefix + file.name + ' — ' + pct + '%';
             if (progressSubText) {
               progressSubText.textContent = formatFileSize(overallLoaded) + ' / ' + formatFileSize(totalBytesAll) +
-                (partTotal > 1 ? ' (bagian ' + partNum + '/' + partTotal + ')' : '');
+                (partTotal > 1 ? ' (bagian ' + partDone + '/' + partTotal + ')' : '');
             }
 
-            var elapsedSec = (Date.now() - startedAt) / 1000;
-            if (progressSpeedText && elapsedSec > 0.5 && overallLoaded > 0) {
-              var bytesPerSec = overallLoaded / elapsedSec;
-              var remainingBytes = Math.max(0, totalBytesAll - overallLoaded);
-              var etaSec = bytesPerSec > 0 ? Math.ceil(remainingBytes / bytesPerSec) : 0;
-              var etaLabel = etaSec >= 60
-                ? Math.floor(etaSec / 60) + 'm ' + (etaSec % 60) + 'd'
-                : etaSec + 'd';
-              progressSpeedText.textContent = formatFileSize(bytesPerSec) + '/s' + (etaSec > 0 ? ' • sisa ~' + etaLabel : '');
+            var now = Date.now();
+            if (progressSpeedText && now - lastSpeedRender >= 400) {
+              lastSpeedRender = now;
+              speedSamples.push({ time: now, bytes: overallLoaded });
+              while (speedSamples.length > 2 && now - speedSamples[0].time > 4000) {
+                speedSamples.shift();
+              }
+              var oldest = speedSamples[0];
+              var dt = (now - oldest.time) / 1000;
+              var db = overallLoaded - oldest.bytes;
+              if (dt > 0.3 && db > 0) {
+                var bytesPerSec = db / dt;
+                var remainingBytes = Math.max(0, totalBytesAll - overallLoaded);
+                var etaSec = bytesPerSec > 0 ? Math.ceil(remainingBytes / bytesPerSec) : 0;
+                var etaLabel = etaSec >= 60
+                  ? Math.floor(etaSec / 60) + 'm ' + (etaSec % 60) + 'd'
+                  : etaSec + 'd';
+                progressSpeedText.textContent = formatFileSize(bytesPerSec) + '/s' + (etaSec > 0 ? ' • sisa ~' + etaLabel : '');
+              }
             }
+          },
+          function () {
+            if (progressText) progressText.textContent = file.name + ' — Menyimpan di server...';
+            if (progressSpeedText) progressSpeedText.textContent = 'Menggabungkan file...';
           }
         ).then(function () {
           completedBytesBefore += file.size;
@@ -796,7 +872,7 @@
         var vProgress = document.getElementById('versionUploadProgress');
         var vBar = document.getElementById('versionUploadBar');
         var vText = document.getElementById('versionUploadText');
-        var vController = { aborted: false, currentXhr: null, activeUploadId: null, cancelEndpoint: null };
+        var vController = { aborted: false, activeXhrs: [], activeUploadId: null, cancelEndpoint: null };
 
         btnUploadVersion.disabled = true;
         if (vProgress) vProgress.classList.remove('d-none');
@@ -806,6 +882,7 @@
         uploadFileInChunks(
           file,
           driveUrl('/' + currentVersionFileId + '/versions/upload-chunk'),
+          driveUrl('/' + currentVersionFileId + '/versions/upload-chunk/complete'),
           driveUrl('/upload-chunk/cancel'),
           null,
           vController,
@@ -813,6 +890,9 @@
             var pct = total > 0 ? Math.min(100, Math.round((loaded / total) * 100)) : 100;
             if (vBar) vBar.style.width = pct + '%';
             if (vText) vText.textContent = 'Mengupload... ' + pct + '% (' + formatFileSize(loaded) + ' / ' + formatFileSize(total) + ')';
+          },
+          function () {
+            if (vText) vText.textContent = 'Menyimpan versi di server...';
           }
         ).then(function (data) {
           showToast(data.message || 'Versi baru berhasil diupload.');

@@ -102,13 +102,14 @@
     $phpUp = $parseIniBytes(ini_get('upload_max_filesize'));
     $phpPost = $parseIniBytes(ini_get('post_max_size'));
     $phpEff = ($phpUp > 0 && $phpPost > 0) ? min($phpUp, $phpPost) : max($phpUp, $phpPost);
-    $frChunkSize = 4 * 1024 * 1024;
+    $frChunkSize = 10 * 1024 * 1024;
     if ($phpEff > 0) {
         $frChunkSize = max(512 * 1024, min($frChunkSize, (int) floor($phpEff * 0.7)));
     }
   @endphp
   <script>
     var CHUNK_SIZE = {{ $frChunkSize }};
+    var CHUNK_CONCURRENCY = 5;
     var selectedFiles = [];
     var dropZone = document.getElementById('dropZone');
     var fileInput = document.getElementById('fileInput');
@@ -121,6 +122,7 @@
     var maxFiles = {{ $fileRequest->max_files }};
     var maxFileSizeBytes = {{ $fileRequest->max_file_size > 0 ? $fileRequest->max_file_size * 1024 : 0 }};
     var chunkEndpoint = '{{ route("drive.file-request.upload-chunk", $fileRequest->token) }}';
+    var completeEndpoint = '{{ route("drive.file-request.upload-chunk.complete", $fileRequest->token) }}';
     var csrfToken = document.querySelector('meta[name="csrf-token"]').content;
 
     function formatSize(bytes) {
@@ -169,11 +171,11 @@
 
     function removeFile(idx) { selectedFiles.splice(idx, 1); renderFileList(); }
 
-    function uploadChunk(formData, onProgress) {
+    function uploadRequest(endpoint, formData, onProgress, timeoutMs) {
       return new Promise(function(resolve, reject) {
         var xhr = new XMLHttpRequest();
-        xhr.open('POST', chunkEndpoint);
-        xhr.timeout = 120000;
+        xhr.open('POST', endpoint);
+        xhr.timeout = timeoutMs || 120000;
         xhr.setRequestHeader('X-CSRF-TOKEN', csrfToken);
         xhr.setRequestHeader('Accept', 'application/json');
         xhr.setRequestHeader('X-Requested-With', 'XMLHttpRequest');
@@ -205,31 +207,41 @@
       var uploadId = makeUploadId();
       var totalSize = file.size;
       var totalChunks = Math.max(1, Math.ceil(totalSize / CHUNK_SIZE));
-      var chunkIndex = 0;
+      var chunkLoaded = new Array(totalChunks).fill(0);
+      var nextIdx = 0;
+      var failedError = null;
 
-      function nextChunk() {
-        var start = chunkIndex * CHUNK_SIZE;
+      function emitProgress() {
+        var sum = 0;
+        for (var i = 0; i < totalChunks; i++) sum += chunkLoaded[i];
+        onFileProgress(Math.min(totalSize, sum));
+      }
+
+      function sendOne(idx) {
+        var start = idx * CHUNK_SIZE;
         var end = Math.min(totalSize, start + CHUNK_SIZE);
         var blob = file.slice(start, end);
         var chunkBytes = end - start;
         var attempt = 0;
 
         function attemptSend() {
+          if (failedError) return Promise.reject(failedError);
           var fd = new FormData();
           fd.append('upload_id', uploadId);
           fd.append('chunk', blob, file.name);
-          fd.append('chunk_index', String(chunkIndex));
+          fd.append('chunk_index', String(idx));
           fd.append('chunk_offset', String(start));
           fd.append('total_chunks', String(totalChunks));
           fd.append('total_size', String(totalSize));
-          fd.append('filename', file.name);
-          fd.append('mime_type', file.type || 'application/octet-stream');
 
-          return uploadChunk(fd, function(loaded, total) {
+          return uploadRequest(chunkEndpoint, fd, function(loaded, total) {
             var ratio = total > 0 ? Math.min(1, loaded / total) : 1;
-            onFileProgress(Math.min(totalSize, start + Math.round(chunkBytes * ratio)));
-          }).catch(function(err) {
-            if (err && err.retryable && attempt < 3) {
+            chunkLoaded[idx] = Math.round(chunkBytes * ratio);
+            emitProgress();
+          }, 120000).catch(function(err) {
+            chunkLoaded[idx] = 0;
+            emitProgress();
+            if (!failedError && err && err.retryable && attempt < 3) {
               attempt++;
               return new Promise(function(r) { setTimeout(r, attempt * 1500); }).then(attemptSend);
             }
@@ -237,15 +249,37 @@
           });
         }
 
-        return attemptSend().then(function(data) {
-          onFileProgress(end);
-          chunkIndex++;
-          if (chunkIndex < totalChunks) return nextChunk();
-          return data;
+        return attemptSend().then(function() {
+          chunkLoaded[idx] = chunkBytes;
+          emitProgress();
         });
       }
 
-      return nextChunk();
+      function worker() {
+        if (failedError || nextIdx >= totalChunks) return Promise.resolve();
+        var idx = nextIdx++;
+        return sendOne(idx).then(worker).catch(function(err) {
+          if (!failedError) failedError = err;
+        });
+      }
+
+      var workers = [];
+      for (var w = 0; w < Math.min(CHUNK_CONCURRENCY, totalChunks); w++) {
+        workers.push(worker());
+      }
+
+      return Promise.all(workers).then(function() {
+        if (failedError) return Promise.reject(failedError);
+
+        var completeFd = new FormData();
+        completeFd.append('upload_id', uploadId);
+        completeFd.append('total_chunks', String(totalChunks));
+        completeFd.append('total_size', String(totalSize));
+        completeFd.append('filename', file.name);
+        completeFd.append('mime_type', file.type || 'application/octet-stream');
+
+        return uploadRequest(completeEndpoint, completeFd, null, 600000);
+      });
     }
 
     btnSubmit.addEventListener('click', function() {

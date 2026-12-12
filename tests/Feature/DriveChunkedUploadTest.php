@@ -46,56 +46,49 @@ class DriveChunkedUploadTest extends TestCase
         $totalSize = strlen($fullPayload);
         $uploadId = 'testupload1234567890';
 
-        // Chunk 0
-        $res0 = $this->actingAs($user)->post('/admin/drive/upload-chunk', [
-            'upload_id' => $uploadId,
-            'chunk' => UploadedFile::fake()->createWithContent('sample.mp4', $part0),
-            'chunk_index' => 0,
-            'chunk_offset' => 0,
-            'total_chunks' => 3,
-            'total_size' => $totalSize,
-            'filename' => 'sample.mp4',
-            'mime_type' => 'video/mp4',
-        ]);
-        $res0->assertOk()->assertJson(['success' => true, 'completed' => false]);
-
-        // Chunk 1 (sent twice to simulate network retry!)
-        for ($attempt = 0; $attempt < 2; $attempt++) {
-            $res1 = $this->actingAs($user)->post('/admin/drive/upload-chunk', [
-                'upload_id' => $uploadId,
-                'chunk' => UploadedFile::fake()->createWithContent('sample.mp4', $part1),
-                'chunk_index' => 1,
-                'chunk_offset' => 2048,
-                'total_chunks' => 3,
-                'total_size' => $totalSize,
-                'filename' => 'sample.mp4',
-                'mime_type' => 'video/mp4',
-            ]);
-            $res1->assertOk()->assertJson(['success' => true, 'completed' => false]);
-        }
-
-        // Chunk 2 (final)
-        $res2 = $this->actingAs($user)->post('/admin/drive/upload-chunk', [
+        // Simulate parallel out-of-order arrival: chunk 2 arrives FIRST, then chunk 0, then chunk 1 twice (retry)
+        $this->actingAs($user)->post('/admin/drive/upload-chunk', [
             'upload_id' => $uploadId,
             'chunk' => UploadedFile::fake()->createWithContent('sample.mp4', $part2),
             'chunk_index' => 2,
-            'chunk_offset' => 4096,
+            'total_chunks' => 3,
+        ])->assertOk()->assertJson(['success' => true, 'chunk_index' => 2]);
+
+        $this->actingAs($user)->post('/admin/drive/upload-chunk', [
+            'upload_id' => $uploadId,
+            'chunk' => UploadedFile::fake()->createWithContent('sample.mp4', $part0),
+            'chunk_index' => 0,
+            'total_chunks' => 3,
+        ])->assertOk()->assertJson(['success' => true, 'chunk_index' => 0]);
+
+        for ($attempt = 0; $attempt < 2; $attempt++) {
+            $this->actingAs($user)->post('/admin/drive/upload-chunk', [
+                'upload_id' => $uploadId,
+                'chunk' => UploadedFile::fake()->createWithContent('sample.mp4', $part1),
+                'chunk_index' => 1,
+                'total_chunks' => 3,
+            ])->assertOk()->assertJson(['success' => true, 'chunk_index' => 1]);
+        }
+
+        // Complete / finalize into 1 single file
+        $resComplete = $this->actingAs($user)->post('/admin/drive/upload-chunk/complete', [
+            'upload_id' => $uploadId,
             'total_chunks' => 3,
             'total_size' => $totalSize,
             'filename' => 'sample.mp4',
             'mime_type' => 'video/mp4',
         ]);
-        $res2->assertOk()->assertJson(['success' => true, 'completed' => true]);
+        $resComplete->assertOk()->assertJson(['success' => true, 'completed' => true]);
 
         $driveFile = DriveFile::first();
         $this->assertNotNull($driveFile);
         $this->assertSame('sample.mp4', $driveFile->name);
         $this->assertSame($totalSize, $driveFile->size);
 
-        // Verify stored as 1 single file, byte-for-byte identical, and temp chunk deleted
+        // Verify stored as 1 single file, byte-for-byte identical, and temp chunk dir deleted
         $storedContent = Storage::disk('local')->get($driveFile->path);
         $this->assertSame(hash('sha256', $fullPayload), hash('sha256', $storedContent));
-        $this->assertFalse(is_file(Storage::disk('local')->path("drive/_chunks/u{$user->id}_{$uploadId}.part")));
+        $this->assertFalse(is_dir(Storage::disk('local')->path("drive/_chunks/u{$user->id}_{$uploadId}")));
 
         // Verify preview supports HTTP Range (206 Partial Content)
         $preview = $this->actingAs($user)->get("/admin/drive/{$driveFile->id}/preview", [
@@ -115,21 +108,17 @@ class DriveChunkedUploadTest extends TestCase
             'upload_id' => $uploadId,
             'chunk' => UploadedFile::fake()->createWithContent('video.mp4', str_repeat('X', 1024)),
             'chunk_index' => 0,
-            'chunk_offset' => 0,
             'total_chunks' => 2,
-            'total_size' => 2048,
-            'filename' => 'video.mp4',
-            'mime_type' => 'video/mp4',
         ])->assertOk();
 
-        $partPath = Storage::disk('local')->path("drive/_chunks/u{$user->id}_{$uploadId}.part");
-        $this->assertTrue(is_file($partPath));
+        $chunkDir = Storage::disk('local')->path("drive/_chunks/u{$user->id}_{$uploadId}");
+        $this->assertTrue(is_dir($chunkDir));
 
         $this->actingAs($user)->post('/admin/drive/upload-chunk/cancel', [
             'upload_id' => $uploadId,
         ])->assertOk()->assertJson(['success' => true]);
 
-        $this->assertFalse(is_file($partPath));
+        $this->assertFalse(is_dir($chunkDir));
     }
 
     public function test_file_request_chunked_upload_and_unlimited_storage_setting(): void
@@ -156,13 +145,32 @@ class DriveChunkedUploadTest extends TestCase
             'is_active' => true,
         ]);
 
-        $payload = str_repeat('V', 3000);
+        $p0 = str_repeat('V', 1500);
+        $p1 = str_repeat('W', 1500);
+        $payload = $p0 . $p1;
+
+        // Send out-of-order chunks then complete
         $this->post("/upload-request/{$fr->token}/chunk", [
             'upload_id' => 'frtest1234567890',
-            'chunk' => UploadedFile::fake()->createWithContent('clip.mp4', $payload),
+            'chunk' => UploadedFile::fake()->createWithContent('clip.mp4', $p1),
+            'chunk_index' => 1,
+            'chunk_offset' => 1500,
+            'total_chunks' => 2,
+            'total_size' => strlen($payload),
+        ])->assertOk()->assertJson(['success' => true]);
+
+        $this->post("/upload-request/{$fr->token}/chunk", [
+            'upload_id' => 'frtest1234567890',
+            'chunk' => UploadedFile::fake()->createWithContent('clip.mp4', $p0),
             'chunk_index' => 0,
             'chunk_offset' => 0,
-            'total_chunks' => 1,
+            'total_chunks' => 2,
+            'total_size' => strlen($payload),
+        ])->assertOk()->assertJson(['success' => true]);
+
+        $this->post("/upload-request/{$fr->token}/chunk/complete", [
+            'upload_id' => 'frtest1234567890',
+            'total_chunks' => 2,
             'total_size' => strlen($payload),
             'filename' => 'clip.mp4',
             'mime_type' => 'video/mp4',

@@ -209,7 +209,7 @@ class DriveController extends Controller
     }
 
     /**
-     * Upload a single chunk of a file; merges into one final file when last chunk arrives.
+     * Store a single uploaded chunk into its own lock-free temp part file (supports parallel uploads).
      */
     public function uploadChunk(Request $request): JsonResponse
     {
@@ -219,7 +219,46 @@ class DriveController extends Controller
             'upload_id' => ['required', 'string', 'regex:/^[a-zA-Z0-9_-]{8,64}$/'],
             'chunk' => ['required', 'file'],
             'chunk_index' => ['required', 'integer', 'min:0'],
-            'chunk_offset' => ['required', 'integer', 'min:0'],
+            'total_chunks' => ['required', 'integer', 'min:1'],
+        ]);
+
+        $user = $request->user();
+        $chunkIndex = (int) $validated['chunk_index'];
+        $totalChunks = (int) $validated['total_chunks'];
+
+        if ($chunkIndex >= $totalChunks) {
+            return response()->json(['success' => false, 'message' => 'Index chunk tidak valid.'], 422);
+        }
+
+        if ($chunkIndex === 0 && random_int(1, 50) === 1) {
+            $this->cleanupStaleChunks();
+        }
+
+        try {
+            $chunkDir = $this->getChunkDir("u{$user->id}", $validated['upload_id']);
+            $this->storeChunkPart($chunkDir, $request->file('chunk'), $chunkIndex);
+
+            return response()->json([
+                'success' => true,
+                'chunk_index' => $chunkIndex,
+            ]);
+        } catch (\Throwable $e) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Upload chunk gagal: ' . $e->getMessage(),
+            ], 500);
+        }
+    }
+
+    /**
+     * Merge all uploaded chunks into one single final Drive file.
+     */
+    public function completeUploadChunk(Request $request): JsonResponse
+    {
+        @set_time_limit(0);
+
+        $validated = $request->validate([
+            'upload_id' => ['required', 'string', 'regex:/^[a-zA-Z0-9_-]{8,64}$/'],
             'total_chunks' => ['required', 'integer', 'min:1'],
             'total_size' => ['required', 'integer', 'min:0'],
             'filename' => ['required', 'string', 'max:255'],
@@ -237,38 +276,16 @@ class DriveController extends Controller
                 ->firstOrFail();
         }
 
-        $chunkIndex = (int) $validated['chunk_index'];
-        $totalChunks = (int) $validated['total_chunks'];
-        $chunkOffset = (int) $validated['chunk_offset'];
-        $totalSize = (int) $validated['total_size'];
-
-        if ($chunkIndex >= $totalChunks) {
-            return response()->json(['success' => false, 'message' => 'Index chunk tidak valid.'], 422);
-        }
-
-        if ($chunkIndex === 0 && random_int(1, 50) === 1) {
-            $this->cleanupStaleChunks();
-        }
-
-        $tempPath = $this->getChunkTempPath("u{$user->id}", $validated['upload_id']);
+        $chunkDir = $this->getChunkDir("u{$user->id}", $validated['upload_id']);
 
         try {
-            $this->writeChunkToTempFile($tempPath, $request->file('chunk'), $chunkIndex, $chunkOffset);
-
-            if ($chunkIndex + 1 < $totalChunks) {
-                return response()->json([
-                    'success' => true,
-                    'completed' => false,
-                    'chunk_index' => $chunkIndex,
-                ]);
-            }
-
             $originalName = basename($validated['filename']);
-            $finalized = $this->finalizeChunkToDriveStorage(
-                $tempPath,
+            $finalized = $this->mergeChunksToDriveStorage(
+                $chunkDir,
+                (int) $validated['total_chunks'],
                 $user->id,
                 $originalName,
-                $totalSize,
+                (int) $validated['total_size'],
                 $validated['mime_type'] ?? null
             );
 
@@ -294,19 +311,17 @@ class DriveController extends Controller
                 'file' => $driveFile,
             ]);
         } catch (\Throwable $e) {
-            if ($chunkIndex + 1 === $totalChunks && is_file($tempPath)) {
-                @unlink($tempPath);
-            }
+            $this->removeDirectory($chunkDir);
 
             return response()->json([
                 'success' => false,
-                'message' => 'Upload gagal: ' . $e->getMessage(),
+                'message' => 'Gagal menggabungkan file: ' . $e->getMessage(),
             ], 500);
         }
     }
 
     /**
-     * Cancel an in-progress chunked upload and delete its partial temp file.
+     * Cancel an in-progress chunked upload and delete all its partial chunk files.
      */
     public function cancelUploadChunk(Request $request): JsonResponse
     {
@@ -315,97 +330,96 @@ class DriveController extends Controller
         ]);
 
         $user = $request->user();
-        $tempPath = $this->getChunkTempPath("u{$user->id}", $validated['upload_id']);
+        $chunkDir = $this->getChunkDir("u{$user->id}", $validated['upload_id'], false);
+        $this->removeDirectory($chunkDir);
 
-        if (is_file($tempPath)) {
-            @unlink($tempPath);
+        $legacyPart = Storage::disk('local')->path("drive/_chunks/u{$user->id}_{$validated['upload_id']}.part");
+        if (is_file($legacyPart)) {
+            @unlink($legacyPart);
         }
 
         return response()->json(['success' => true, 'message' => 'Upload dibatalkan.']);
     }
 
     /**
-     * Get the temporary partial file path for a chunked upload.
+     * Get the temporary chunk directory for a parallel chunked upload.
      */
-    private function getChunkTempPath(string $scope, string $uploadId): string
+    private function getChunkDir(string $scope, string $uploadId, bool $create = true): string
     {
-        $dir = Storage::disk('local')->path('drive/_chunks');
-        if (! is_dir($dir)) {
+        $dir = Storage::disk('local')->path('drive/_chunks/' . $scope . '_' . $uploadId);
+        if ($create && ! is_dir($dir)) {
             @mkdir($dir, 0755, true);
         }
 
-        return $dir . DIRECTORY_SEPARATOR . $scope . '_' . $uploadId . '.part';
+        return $dir;
     }
 
     /**
-     * Write an uploaded chunk at its exact byte offset (idempotent on retries).
+     * Atomically write a single chunk file (lock-free & idempotent on retries).
      */
-    private function writeChunkToTempFile(string $tempPath, UploadedFile $chunk, int $chunkIndex, int $chunkOffset): void
+    private function storeChunkPart(string $chunkDir, UploadedFile $chunk, int $chunkIndex): void
     {
-        $out = fopen($tempPath, 'cb');
+        if (! is_dir($chunkDir)) {
+            @mkdir($chunkDir, 0755, true);
+        }
+
+        $partPath = $chunkDir . DIRECTORY_SEPARATOR . "part_{$chunkIndex}";
+        $tmpPath = $partPath . '.' . Str::random(6) . '.tmp';
+
+        $in = fopen($chunk->getRealPath(), 'rb');
+        if ($in === false) {
+            throw new \RuntimeException('Gagal membaca data chunk.');
+        }
+
+        $out = fopen($tmpPath, 'wb');
         if ($out === false) {
-            throw new \RuntimeException('Tidak bisa membuka file sementara di server.');
+            fclose($in);
+            throw new \RuntimeException('Gagal membuat file chunk sementara.');
         }
 
         try {
-            if (! flock($out, LOCK_EX)) {
-                throw new \RuntimeException('Gagal mengunci file sementara.');
+            if (stream_copy_to_stream($in, $out) === false) {
+                throw new \RuntimeException('Gagal menulis data chunk.');
             }
-
-            if ($chunkIndex === 0) {
-                ftruncate($out, 0);
-            }
-
-            if (fseek($out, $chunkOffset) !== 0) {
-                throw new \RuntimeException('Gagal memposisikan offset chunk.');
-            }
-
-            $in = fopen($chunk->getRealPath(), 'rb');
-            if ($in === false) {
-                throw new \RuntimeException('Gagal membaca data chunk.');
-            }
-
-            try {
-                if (stream_copy_to_stream($in, $out) === false) {
-                    throw new \RuntimeException('Gagal menulis data chunk.');
-                }
-            } finally {
-                fclose($in);
-            }
-
             fflush($out);
-        } finally {
-            flock($out, LOCK_UN);
+        } catch (\Throwable $e) {
+            fclose($in);
             fclose($out);
+            @unlink($tmpPath);
+            throw $e;
+        }
+
+        fclose($in);
+        fclose($out);
+
+        if (! @rename($tmpPath, $partPath)) {
+            @unlink($partPath);
+            if (! @rename($tmpPath, $partPath)) {
+                @unlink($tmpPath);
+                throw new \RuntimeException('Gagal menyimpan file chunk.');
+            }
         }
     }
 
     /**
-     * Verify completed temp file and move atomically into final single Drive file.
+     * Stream-merge all numbered chunk parts into one single final Drive file.
      *
      * @return array{path: string, size: int, mime_type: string, extension: string}
      */
-    private function finalizeChunkToDriveStorage(
-        string $tempPath,
+    private function mergeChunksToDriveStorage(
+        string $chunkDir,
+        int $totalChunks,
         int $userId,
         string $originalName,
         int $expectedSize,
         ?string $fallbackMime = null
     ): array {
-        clearstatcache(true, $tempPath);
-
-        if (! is_file($tempPath)) {
-            throw new \RuntimeException('File sementara tidak ditemukan.');
-        }
-
-        $actualSize = filesize($tempPath);
-        if ($actualSize === false) {
-            throw new \RuntimeException('Gagal membaca ukuran file hasil penggabungan.');
-        }
-
-        if ($expectedSize > 0 && $actualSize !== $expectedSize) {
-            @unlink($tempPath);
-            throw new \RuntimeException("Ukuran file tidak sesuai ({$actualSize} vs {$expectedSize} bytes). Silakan coba upload ulang.");
+        // Verify every chunk part exists before merging
+        for ($i = 0; $i < $totalChunks; $i++) {
+            $partPath = $chunkDir . DIRECTORY_SEPARATOR . "part_{$i}";
+            if (! is_file($partPath)) {
+                throw new \RuntimeException("Bagian chunk #{$i} tidak ditemukan. Silakan ulangi upload.");
+            }
         }
 
         $extension = strtolower(pathinfo($originalName, PATHINFO_EXTENSION));
@@ -418,22 +432,67 @@ class DriveController extends Controller
             @mkdir($finalDir, 0755, true);
         }
 
-        if (! @rename($tempPath, $finalFullPath)) {
-            $in = fopen($tempPath, 'rb');
-            $out = fopen($finalFullPath, 'wb');
-            if ($in === false || $out === false) {
-                if (is_resource($in)) {
-                    fclose($in);
+        // Fast path: single chunk -> instant atomic move
+        if ($totalChunks === 1) {
+            $singlePart = $chunkDir . DIRECTORY_SEPARATOR . 'part_0';
+            if (! @rename($singlePart, $finalFullPath)) {
+                $in = fopen($singlePart, 'rb');
+                $out = fopen($finalFullPath, 'wb');
+                if ($in === false || $out === false) {
+                    if (is_resource($in)) fclose($in);
+                    if (is_resource($out)) fclose($out);
+                    throw new \RuntimeException('Gagal memindahkan file ke penyimpanan.');
                 }
-                if (is_resource($out)) {
-                    fclose($out);
-                }
-                throw new \RuntimeException('Gagal memindahkan file ke penyimpanan tujuan.');
+                stream_copy_to_stream($in, $out);
+                fclose($in);
+                fclose($out);
+                @unlink($singlePart);
             }
-            stream_copy_to_stream($in, $out);
-            fclose($in);
+        } else {
+            $out = fopen($finalFullPath, 'wb');
+            if ($out === false) {
+                throw new \RuntimeException('Tidak bisa membuat file tujuan di server.');
+            }
+
+            try {
+                for ($i = 0; $i < $totalChunks; $i++) {
+                    $partPath = $chunkDir . DIRECTORY_SEPARATOR . "part_{$i}";
+                    $in = fopen($partPath, 'rb');
+                    if ($in === false) {
+                        throw new \RuntimeException("Gagal membaca bagian chunk #{$i}.");
+                    }
+                    try {
+                        if (stream_copy_to_stream($in, $out) === false) {
+                            throw new \RuntimeException("Gagal menggabungkan bagian chunk #{$i}.");
+                        }
+                    } finally {
+                        fclose($in);
+                    }
+                    // Free disk space immediately as each part is merged
+                    @unlink($partPath);
+                }
+                fflush($out);
+            } catch (\Throwable $e) {
+                fclose($out);
+                @unlink($finalFullPath);
+                throw $e;
+            }
+
             fclose($out);
-            @unlink($tempPath);
+        }
+
+        $this->removeDirectory($chunkDir);
+
+        clearstatcache(true, $finalFullPath);
+        $actualSize = filesize($finalFullPath);
+        if ($actualSize === false) {
+            @unlink($finalFullPath);
+            throw new \RuntimeException('Gagal membaca ukuran file hasil penggabungan.');
+        }
+
+        if ($expectedSize > 0 && $actualSize !== $expectedSize) {
+            @unlink($finalFullPath);
+            throw new \RuntimeException("Ukuran file tidak sesuai ({$actualSize} vs {$expectedSize} bytes). Silakan coba upload ulang.");
         }
 
         $detectedMime = @mime_content_type($finalFullPath);
@@ -450,19 +509,50 @@ class DriveController extends Controller
     }
 
     /**
-     * Delete stale incomplete chunk temp files older than 24 hours.
+     * Recursively delete a temporary chunk directory.
      */
-    private function cleanupStaleChunks(): void
+    private function removeDirectory(string $dir): void
     {
-        $dir = Storage::disk('local')->path('drive/_chunks');
         if (! is_dir($dir)) {
             return;
         }
 
+        foreach (scandir($dir) ?: [] as $entry) {
+            if ($entry === '.' || $entry === '..') {
+                continue;
+            }
+            $path = $dir . DIRECTORY_SEPARATOR . $entry;
+            if (is_dir($path)) {
+                $this->removeDirectory($path);
+            } else {
+                @unlink($path);
+            }
+        }
+        @rmdir($dir);
+    }
+
+    /**
+     * Delete stale incomplete chunk directories/files older than 24 hours.
+     */
+    private function cleanupStaleChunks(): void
+    {
+        $baseDir = Storage::disk('local')->path('drive/_chunks');
+        if (! is_dir($baseDir)) {
+            return;
+        }
+
         $cutoff = time() - 86400;
-        foreach (glob($dir . DIRECTORY_SEPARATOR . '*.part') ?: [] as $file) {
-            if (is_file($file) && @filemtime($file) < $cutoff) {
-                @unlink($file);
+        foreach (scandir($baseDir) ?: [] as $entry) {
+            if ($entry === '.' || $entry === '..') {
+                continue;
+            }
+            $path = $baseDir . DIRECTORY_SEPARATOR . $entry;
+            if (@filemtime($path) < $cutoff) {
+                if (is_dir($path)) {
+                    $this->removeDirectory($path);
+                } else {
+                    @unlink($path);
+                }
             }
         }
     }
@@ -1087,7 +1177,7 @@ class DriveController extends Controller
     }
 
     /**
-     * Upload new version of a file in chunks.
+     * Upload a single chunk for a new file version (supports parallel uploads).
      */
     public function uploadVersionChunk(Request $request, DriveFile $driveFile): JsonResponse
     {
@@ -1107,7 +1197,51 @@ class DriveController extends Controller
             'upload_id' => ['required', 'string', 'regex:/^[a-zA-Z0-9_-]{8,64}$/'],
             'chunk' => ['required', 'file'],
             'chunk_index' => ['required', 'integer', 'min:0'],
-            'chunk_offset' => ['required', 'integer', 'min:0'],
+            'total_chunks' => ['required', 'integer', 'min:1'],
+        ]);
+
+        $chunkIndex = (int) $validated['chunk_index'];
+        $totalChunks = (int) $validated['total_chunks'];
+
+        if ($chunkIndex >= $totalChunks) {
+            return response()->json(['success' => false, 'message' => 'Index chunk tidak valid.'], 422);
+        }
+
+        try {
+            $chunkDir = $this->getChunkDir("u{$user->id}", $validated['upload_id']);
+            $this->storeChunkPart($chunkDir, $request->file('chunk'), $chunkIndex);
+
+            return response()->json([
+                'success' => true,
+                'chunk_index' => $chunkIndex,
+            ]);
+        } catch (\Throwable $e) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Upload versi gagal: ' . $e->getMessage(),
+            ], 500);
+        }
+    }
+
+    /**
+     * Merge uploaded version chunks into the new file version.
+     */
+    public function completeVersionUploadChunk(Request $request, DriveFile $driveFile): JsonResponse
+    {
+        @set_time_limit(0);
+
+        $user = $request->user();
+
+        if ($driveFile->user_id !== $user->id) {
+            abort(403);
+        }
+
+        if ($driveFile->isFolder()) {
+            return response()->json(['success' => false, 'message' => 'Folder tidak bisa di-version.'], 422);
+        }
+
+        $validated = $request->validate([
+            'upload_id' => ['required', 'string', 'regex:/^[a-zA-Z0-9_-]{8,64}$/'],
             'total_chunks' => ['required', 'integer', 'min:1'],
             'total_size' => ['required', 'integer', 'min:0'],
             'filename' => ['required', 'string', 'max:255'],
@@ -1115,34 +1249,16 @@ class DriveController extends Controller
             'note' => ['nullable', 'string', 'max:255'],
         ]);
 
-        $chunkIndex = (int) $validated['chunk_index'];
-        $totalChunks = (int) $validated['total_chunks'];
-        $chunkOffset = (int) $validated['chunk_offset'];
-        $totalSize = (int) $validated['total_size'];
-
-        if ($chunkIndex >= $totalChunks) {
-            return response()->json(['success' => false, 'message' => 'Index chunk tidak valid.'], 422);
-        }
-
-        $tempPath = $this->getChunkTempPath("u{$user->id}", $validated['upload_id']);
+        $chunkDir = $this->getChunkDir("u{$user->id}", $validated['upload_id']);
 
         try {
-            $this->writeChunkToTempFile($tempPath, $request->file('chunk'), $chunkIndex, $chunkOffset);
-
-            if ($chunkIndex + 1 < $totalChunks) {
-                return response()->json([
-                    'success' => true,
-                    'completed' => false,
-                    'chunk_index' => $chunkIndex,
-                ]);
-            }
-
             $originalName = basename($validated['filename']);
-            $finalized = $this->finalizeChunkToDriveStorage(
-                $tempPath,
+            $finalized = $this->mergeChunksToDriveStorage(
+                $chunkDir,
+                (int) $validated['total_chunks'],
                 $user->id,
                 $originalName,
-                $totalSize,
+                (int) $validated['total_size'],
                 $validated['mime_type'] ?? null
             );
 
@@ -1176,9 +1292,7 @@ class DriveController extends Controller
                 'message' => 'Versi baru berhasil diupload.',
             ]);
         } catch (\Throwable $e) {
-            if ($chunkIndex + 1 === $totalChunks && is_file($tempPath)) {
-                @unlink($tempPath);
-            }
+            $this->removeDirectory($chunkDir);
 
             return response()->json([
                 'success' => false,
@@ -2367,7 +2481,7 @@ class DriveController extends Controller
     }
 
     /**
-     * Handle chunked file request upload (public, no auth).
+     * Handle a single chunk for public file request upload (supports parallel uploads).
      */
     public function handleFileRequestUploadChunk(Request $request, string $token): JsonResponse
     {
@@ -2383,7 +2497,67 @@ class DriveController extends Controller
             'upload_id' => ['required', 'string', 'regex:/^[a-zA-Z0-9_-]{8,64}$/'],
             'chunk' => ['required', 'file'],
             'chunk_index' => ['required', 'integer', 'min:0'],
-            'chunk_offset' => ['required', 'integer', 'min:0'],
+            'chunk_offset' => ['nullable', 'integer', 'min:0'],
+            'total_chunks' => ['required', 'integer', 'min:1'],
+            'total_size' => ['required', 'integer', 'min:0'],
+        ]);
+
+        $totalSize = (int) $validated['total_size'];
+        if ($fileRequest->max_file_size > 0 && $totalSize > ($fileRequest->max_file_size * 1024)) {
+            $maxMb = round($fileRequest->max_file_size / 1024, 1);
+            return response()->json([
+                'success' => false,
+                'message' => "Ukuran file melebihi batas maksimal ({$maxMb} MB).",
+            ], 422);
+        }
+
+        $chunkIndex = (int) $validated['chunk_index'];
+        $totalChunks = (int) $validated['total_chunks'];
+        $chunkOffset = (int) ($validated['chunk_offset'] ?? 0);
+
+        if ($chunkIndex >= $totalChunks) {
+            return response()->json(['success' => false, 'message' => 'Index chunk tidak valid.'], 422);
+        }
+
+        if ($fileRequest->max_file_size > 0 && ($chunkOffset + (int) $request->file('chunk')->getSize()) > ($fileRequest->max_file_size * 1024)) {
+            $maxMb = round($fileRequest->max_file_size / 1024, 1);
+            return response()->json([
+                'success' => false,
+                'message' => "Ukuran file melebihi batas maksimal ({$maxMb} MB).",
+            ], 422);
+        }
+
+        try {
+            $chunkDir = $this->getChunkDir("fr{$fileRequest->id}", $validated['upload_id']);
+            $this->storeChunkPart($chunkDir, $request->file('chunk'), $chunkIndex);
+
+            return response()->json([
+                'success' => true,
+                'chunk_index' => $chunkIndex,
+            ]);
+        } catch (\Throwable $e) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Upload gagal: ' . $e->getMessage(),
+            ], 500);
+        }
+    }
+
+    /**
+     * Merge all chunks for a public file request upload into one single Drive file.
+     */
+    public function completeFileRequestUploadChunk(Request $request, string $token): JsonResponse
+    {
+        @set_time_limit(0);
+
+        $fileRequest = \App\Models\DriveFileRequest::where('token', $token)->firstOrFail();
+
+        if (! $fileRequest->isAvailable()) {
+            return response()->json(['success' => false, 'message' => 'Link sudah tidak aktif.'], 410);
+        }
+
+        $validated = $request->validate([
+            'upload_id' => ['required', 'string', 'regex:/^[a-zA-Z0-9_-]{8,64}$/'],
             'total_chunks' => ['required', 'integer', 'min:1'],
             'total_size' => ['required', 'integer', 'min:0'],
             'filename' => ['required', 'string', 'max:255'],
@@ -2399,41 +2573,16 @@ class DriveController extends Controller
             ], 422);
         }
 
-        $chunkIndex = (int) $validated['chunk_index'];
-        $totalChunks = (int) $validated['total_chunks'];
-        $chunkOffset = (int) $validated['chunk_offset'];
-
-        if ($chunkIndex >= $totalChunks) {
-            return response()->json(['success' => false, 'message' => 'Index chunk tidak valid.'], 422);
-        }
-
-        if ($fileRequest->max_file_size > 0 && ($chunkOffset + (int) $request->file('chunk')->getSize()) > ($fileRequest->max_file_size * 1024)) {
-            $maxMb = round($fileRequest->max_file_size / 1024, 1);
-            return response()->json([
-                'success' => false,
-                'message' => "Ukuran file melebihi batas maksimal ({$maxMb} MB).",
-            ], 422);
-        }
-
-        $tempPath = $this->getChunkTempPath("fr{$fileRequest->id}", $validated['upload_id']);
+        $chunkDir = $this->getChunkDir("fr{$fileRequest->id}", $validated['upload_id']);
 
         try {
-            $this->writeChunkToTempFile($tempPath, $request->file('chunk'), $chunkIndex, $chunkOffset);
-
-            if ($chunkIndex + 1 < $totalChunks) {
-                return response()->json([
-                    'success' => true,
-                    'completed' => false,
-                    'chunk_index' => $chunkIndex,
-                ]);
-            }
-
             $userId = $fileRequest->user_id;
             $parentId = $fileRequest->folder_id;
             $originalName = basename($validated['filename']);
 
-            $finalized = $this->finalizeChunkToDriveStorage(
-                $tempPath,
+            $finalized = $this->mergeChunksToDriveStorage(
+                $chunkDir,
+                (int) $validated['total_chunks'],
                 $userId,
                 $originalName,
                 $totalSize,
@@ -2461,9 +2610,7 @@ class DriveController extends Controller
                 'file' => $driveFile,
             ]);
         } catch (\Throwable $e) {
-            if ($chunkIndex + 1 === $totalChunks && is_file($tempPath)) {
-                @unlink($tempPath);
-            }
+            $this->removeDirectory($chunkDir);
 
             return response()->json([
                 'success' => false,
@@ -2483,10 +2630,8 @@ class DriveController extends Controller
             'upload_id' => ['required', 'string', 'regex:/^[a-zA-Z0-9_-]{8,64}$/'],
         ]);
 
-        $tempPath = $this->getChunkTempPath("fr{$fileRequest->id}", $validated['upload_id']);
-        if (is_file($tempPath)) {
-            @unlink($tempPath);
-        }
+        $chunkDir = $this->getChunkDir("fr{$fileRequest->id}", $validated['upload_id'], false);
+        $this->removeDirectory($chunkDir);
 
         return response()->json(['success' => true, 'message' => 'Upload dibatalkan.']);
     }

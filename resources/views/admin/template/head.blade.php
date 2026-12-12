@@ -20,7 +20,7 @@
     $phpEffectiveMax = ($phpUploadMax > 0 && $phpPostMax > 0)
         ? min($phpUploadMax, $phpPostMax)
         : max($phpUploadMax, $phpPostMax);
-    $safeChunkSize = 4 * 1024 * 1024;
+    $safeChunkSize = 10 * 1024 * 1024;
     if ($phpEffectiveMax > 0) {
         $safeChunkSize = max(512 * 1024, min($safeChunkSize, (int) floor($phpEffectiveMax * 0.7)));
     }
