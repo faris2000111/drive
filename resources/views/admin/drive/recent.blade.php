@@ -4,43 +4,42 @@
 @section('page_title', 'Terakhir Diakses')
 
 @push('styles')
-<link href="{{ asset('admin/css/drive.css') }}" rel="stylesheet" />
+<link href="{{ asset('admin/css/drive.css') }}?v={{ filemtime(public_path('admin/css/drive.css')) }}" rel="stylesheet" />
 @endpush
 
 @section('content')
-  <div class="row">
-    <div class="col-lg-3 col-xl-2 mb-4">
+  <div class="row g-3 drive-layout">
+    <div class="col-lg-3 col-xl-2 mb-3 mb-lg-0">
       @include('admin.drive.partials.sidebar')
     </div>
 
     <div class="col-lg-9 col-xl-10">
       <div class="drive-toolbar">
         <div class="drive-toolbar__left">
-          <h6 class="mb-0 fw-bold"><i class="fa fa-clock text-primary me-2"></i> Terakhir Diakses</h6>
+          <h6 class="drive-toolbar-title"><i class="fa fa-clock-rotate-left text-primary"></i> Terakhir Diakses</h6>
         </div>
       </div>
 
       @if ($items->isEmpty())
-        <div class="card border-0 shadow-sm">
-          <div class="card-body drive-empty">
+        <div class="drive-empty-card">
+          <div class="drive-empty">
             <div class="drive-empty__icon">
-              <i class="fa fa-clock"></i>
+              <i class="fa fa-clock-rotate-left"></i>
             </div>
-            <h6 class="fw-bold mb-2">Belum ada riwayat</h6>
-            <p class="text-sm text-muted">File yang Anda buka atau download akan muncul di sini.</p>
+            <div class="drive-empty__title">Belum ada riwayat</div>
+            <p class="drive-empty__text mb-0">File yang Anda buka atau download akan muncul di sini.</p>
           </div>
         </div>
       @else
-        <div class="card border-0 shadow-sm">
-          <div class="card-body p-0">
-            <div class="drive-list">
-              <div class="drive-list-item" style="background: #f8fafc; border-bottom: 2px solid #e2e8f0;">
-                <div class="drive-list-item__icon" style="visibility: hidden;"></div>
-                <div class="drive-list-item__info"><span class="text-xs text-uppercase fw-bold text-muted">Nama</span></div>
-                <div class="drive-list-item__size"><span class="text-xs text-uppercase fw-bold text-muted">Ukuran</span></div>
-                <div class="drive-list-item__date"><span class="text-xs text-uppercase fw-bold text-muted">Tipe</span></div>
-                <div class="drive-list-item__actions"></div>
-              </div>
+        <div class="drive-list-card">
+          <div class="drive-list">
+            <div class="drive-list-header">
+              <div class="drive-list-item__icon" style="visibility: hidden;"></div>
+              <div class="drive-list-item__info">Nama</div>
+              <div class="drive-list-item__size">Ukuran</div>
+              <div class="drive-list-item__date">Tipe</div>
+              <div class="drive-list-item__actions"></div>
+            </div>
 
               @foreach ($items as $item)
                 <div class="drive-list-item">
@@ -68,7 +67,6 @@
                   </div>
                 </div>
               @endforeach
-            </div>
           </div>
         </div>
       @endif

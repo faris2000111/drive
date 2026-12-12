@@ -1,4 +1,4 @@
-<ul class="dropdown-menu dropdown-menu-end shadow-sm">
+<ul class="dropdown-menu dropdown-menu-end drive-dropdown-menu">
   @if ($item->isFile())
     <li>
       <a class="dropdown-item btn-preview" href="#"

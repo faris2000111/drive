@@ -4,7 +4,7 @@
 @section('page_title', 'Gallery')
 
 @push('styles')
-<link href="{{ asset('admin/css/drive.css') }}" rel="stylesheet" />
+<link href="{{ asset('admin/css/drive.css') }}?v={{ filemtime(public_path('admin/css/drive.css')) }}" rel="stylesheet" />
 <style>
   .gallery-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 0.75rem; }
   .gallery-item { position: relative; border-radius: 0.75rem; overflow: hidden; aspect-ratio: 1; cursor: pointer; transition: transform 0.2s, box-shadow 0.2s; }
@@ -32,36 +32,36 @@
 @endpush
 
 @section('content')
-  <div class="row">
-    <div class="col-lg-3 col-xl-2 mb-4">
+  <div class="row g-3 drive-layout">
+    <div class="col-lg-3 col-xl-2 mb-3 mb-lg-0">
       @include('admin.drive.partials.sidebar')
     </div>
 
     <div class="col-lg-9 col-xl-10">
       <div class="drive-toolbar">
         <div class="drive-toolbar__left">
-          <h6 class="mb-0 fw-bold"><i class="fa fa-images text-info me-2"></i> Gallery</h6>
+          <h6 class="drive-toolbar-title"><i class="fa fa-images text-info"></i> Gallery</h6>
           @if ($currentFolder)
-            <span class="text-muted text-sm ms-2">— {{ $currentFolder->name }}</span>
+            <span class="drive-toolbar-subtitle">— {{ $currentFolder->name }}</span>
           @else
-            <span class="text-muted text-sm ms-2">— Semua gambar</span>
+            <span class="drive-toolbar-subtitle">— Semua gambar</span>
           @endif
         </div>
         <div class="drive-toolbar__right">
-          <a href="{{ route('admin.drive.index', $currentFolder ? ['folder' => $currentFolder->id] : []) }}" class="btn btn-sm btn-outline-secondary">
-            <i class="fa fa-grid-2 me-1"></i> Kembali
+          <a href="{{ route('admin.drive.index', $currentFolder ? ['folder' => $currentFolder->id] : []) }}" class="btn drive-btn drive-btn--ghost text-decoration-none">
+            <i class="fa fa-arrow-left"></i> Kembali
           </a>
         </div>
       </div>
 
       @if ($images->isEmpty())
-        <div class="card border-0 shadow-sm">
-          <div class="card-body drive-empty">
+        <div class="drive-empty-card">
+          <div class="drive-empty">
             <div class="drive-empty__icon">
               <i class="fa fa-images"></i>
             </div>
-            <h6 class="fw-bold mb-2">Tidak ada gambar</h6>
-            <p class="text-sm text-muted">Upload gambar untuk melihatnya di gallery.</p>
+            <div class="drive-empty__title">Tidak ada gambar</div>
+            <p class="drive-empty__text mb-0">Upload gambar ke Drive untuk melihatnya di gallery.</p>
           </div>
         </div>
       @else

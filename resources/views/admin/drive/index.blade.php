@@ -4,37 +4,44 @@
 @section('page_title', 'Drive')
 
 @push('styles')
-<link href="{{ asset('admin/css/drive.css') }}" rel="stylesheet" />
+<link href="{{ asset('admin/css/drive.css') }}?v={{ filemtime(public_path('admin/css/drive.css')) }}" rel="stylesheet" />
 @endpush
 
 @section('content')
-  <div class="row">
+  <div class="row g-3 drive-layout">
     {{-- Sidebar Navigation --}}
-    <div class="col-lg-3 col-xl-2 mb-4">
+    <div class="col-lg-3 col-xl-2 mb-3 mb-lg-0">
       @include('admin.drive.partials.sidebar')
     </div>
 
     {{-- Main Content --}}
     <div class="col-lg-9 col-xl-10">
       {{-- Breadcrumbs --}}
-      <nav aria-label="breadcrumb" class="mb-3">
-        <ol class="breadcrumb mb-0">
-          <li class="breadcrumb-item">
-            <a href="{{ route('admin.drive.index') }}" class="text-dark fw-bold">
-              <i class="fa fa-hard-drive me-1"></i> Drive Saya
-            </a>
-          </li>
-          @foreach ($breadcrumbs as $crumb)
-            @if ($loop->last)
-              <li class="breadcrumb-item active">{{ $crumb->name }}</li>
-            @else
-              <li class="breadcrumb-item">
-                <a href="{{ route('admin.drive.index', ['folder' => $crumb->id]) }}">{{ $crumb->name }}</a>
-              </li>
-            @endif
-          @endforeach
-        </ol>
-      </nav>
+      <div class="drive-breadcrumb-bar">
+        <nav aria-label="breadcrumb">
+          <ol class="breadcrumb drive-breadcrumb">
+            <li class="breadcrumb-item {{ empty($breadcrumbs) ? 'active' : '' }}">
+              @if (empty($breadcrumbs))
+                <i class="fa fa-hard-drive me-1"></i> Drive Saya
+              @else
+                <a href="{{ route('admin.drive.index') }}">
+                  <i class="fa fa-hard-drive me-1"></i> Drive Saya
+                </a>
+              @endif
+            </li>
+            @foreach ($breadcrumbs as $crumb)
+              @if ($loop->last)
+                <li class="breadcrumb-item active">{{ $crumb->name }}</li>
+              @else
+                <li class="breadcrumb-item">
+                  <a href="{{ route('admin.drive.index', ['folder' => $crumb->id]) }}">{{ $crumb->name }}</a>
+                </li>
+              @endif
+            @endforeach
+          </ol>
+        </nav>
+        <span class="drive-breadcrumb__count">{{ $items->count() }} item</span>
+      </div>
 
       {{-- Toolbar --}}
       <div class="drive-toolbar">
@@ -46,25 +53,54 @@
         </div>
         <div class="drive-toolbar__right">
           {{-- View Toggle --}}
-          <div class="btn-group drive-view-toggle" role="group">
-            <button type="button" class="btn btn-sm active" id="btnViewGrid" title="Grid view">
-              <i class="fa fa-grid-2"></i>
+          <div class="drive-view-toggle" role="group" aria-label="Mode tampilan">
+            <button type="button" class="btn active" id="btnViewGrid" title="Tampilan Grid">
+              <i class="fa fa-table-cells-large"></i>
             </button>
-            <button type="button" class="btn btn-sm" id="btnViewList" title="List view">
+            <button type="button" class="btn" id="btnViewList" title="Tampilan List">
               <i class="fa fa-list"></i>
             </button>
           </div>
-          <button class="btn btn-sm btn-outline-primary" data-bs-toggle="modal" data-bs-target="#newFolderModal">
-            <i class="fa fa-folder-plus me-1"></i> <span class="d-none d-md-inline">Folder Baru</span>
+
+          <button type="button" class="btn drive-btn drive-btn--ghost" data-bs-toggle="modal" data-bs-target="#newFolderModal">
+            <i class="fa fa-folder-plus text-warning"></i>
+            <span class="d-none d-sm-inline">Folder Baru</span>
           </button>
-          <button class="btn btn-sm btn-outline-secondary" data-bs-toggle="modal" data-bs-target="#newTextFileModal">
-            <i class="fa fa-file-lines me-1"></i> <span class="d-none d-lg-inline">File Baru</span>
-          </button>
-          <button class="btn btn-sm btn-outline-info" data-bs-toggle="modal" data-bs-target="#uploadUrlModal">
-            <i class="fa fa-link me-1"></i> <span class="d-none d-lg-inline">URL</span>
-          </button>
-          <button class="btn btn-sm btn-primary" id="btnUpload">
-            <i class="fa fa-cloud-arrow-up me-1"></i> <span class="d-none d-md-inline">Upload</span>
+
+          {{-- More Actions Dropdown --}}
+          <div class="dropdown">
+            <button type="button" class="btn drive-btn drive-btn--ghost dropdown-toggle" data-bs-toggle="dropdown" aria-expanded="false">
+              <i class="fa fa-plus"></i>
+              <span class="d-none d-md-inline">Lainnya</span>
+            </button>
+            <ul class="dropdown-menu dropdown-menu-end drive-dropdown-menu">
+              <li>
+                <a class="dropdown-item" href="#" data-bs-toggle="modal" data-bs-target="#newTextFileModal">
+                  <i class="fa fa-file-lines text-primary"></i>File Teks Baru
+                </a>
+              </li>
+              <li>
+                <a class="dropdown-item" href="#" data-bs-toggle="modal" data-bs-target="#uploadUrlModal">
+                  <i class="fa fa-link text-info"></i>Upload dari URL
+                </a>
+              </li>
+              <li>
+                <a class="dropdown-item" href="#" data-bs-toggle="modal" data-bs-target="#fileRequestModal">
+                  <i class="fa fa-inbox text-success"></i>Buat Upload Link
+                </a>
+              </li>
+              <li><hr class="dropdown-divider"></li>
+              <li>
+                <a class="dropdown-item" href="#" data-bs-toggle="modal" data-bs-target="#batchRenameModal">
+                  <i class="fa fa-pen text-warning"></i>Batch Rename
+                </a>
+              </li>
+            </ul>
+          </div>
+
+          <button type="button" class="btn drive-btn drive-btn--primary" id="btnUpload">
+            <i class="fa fa-cloud-arrow-up"></i>
+            <span>Upload</span>
           </button>
           <input type="file" id="fileInput" multiple class="d-none">
         </div>
@@ -72,24 +108,27 @@
 
       {{-- Upload Progress --}}
       <div id="uploadProgress" class="d-none mb-3">
-        <div class="card border-0 shadow-sm">
-          <div class="card-body py-3">
-            <div class="d-flex align-items-center justify-content-between gap-2">
-              <div class="d-flex align-items-center min-w-0">
-                <div class="spinner-border spinner-border-sm text-primary me-2 flex-shrink-0" role="status"></div>
-                <span id="uploadText" class="text-sm text-truncate">Mengupload...</span>
+        <div class="drive-upload-card">
+          <div class="drive-upload-card__top">
+            <div class="drive-upload-card__identity">
+              <div class="drive-upload-card__icon">
+                <i class="fa fa-cloud-arrow-up fa-fade"></i>
               </div>
-              <button type="button" class="btn btn-xs btn-outline-danger flex-shrink-0 mb-0" id="btnCancelUpload">
-                <i class="fa fa-times me-1"></i>Batal
-              </button>
+              <div class="min-w-0 flex-grow-1">
+                <div id="uploadText" class="drive-upload-card__title">Mengupload...</div>
+              </div>
             </div>
-            <div class="progress mt-2" style="height: 6px; border-radius: 3px;">
-              <div class="progress-bar bg-primary" id="uploadBar" style="width: 0%; transition: width 0.2s;"></div>
-            </div>
-            <div class="d-flex justify-content-between mt-1">
-              <small id="uploadSubText" class="text-muted" style="font-size: 0.72rem;"></small>
-              <small id="uploadSpeedText" class="text-muted" style="font-size: 0.72rem;"></small>
-            </div>
+            <button type="button" class="btn drive-btn drive-btn--danger-soft" id="btnCancelUpload" style="height: 32px; padding: 0 0.75rem; font-size: 0.75rem;">
+              <i class="fa fa-xmark"></i>
+              <span>Batal</span>
+            </button>
+          </div>
+          <div class="drive-upload-card__bar">
+            <div class="drive-upload-card__fill" id="uploadBar" style="width: 0%;"></div>
+          </div>
+          <div class="drive-upload-card__footer">
+            <span id="uploadSubText" class="drive-upload-card__sub"></span>
+            <span id="uploadSpeedText" class="drive-upload-card__speed"></span>
           </div>
         </div>
       </div>
@@ -105,19 +144,19 @@
 
       {{-- Content --}}
       @if ($items->isEmpty())
-        <div class="card border-0 shadow-sm">
-          <div class="card-body drive-empty">
+        <div class="drive-empty-card">
+          <div class="drive-empty">
             <div class="drive-empty__icon">
               <i class="fa fa-folder-open"></i>
             </div>
-            <h6 class="fw-bold mb-2">Folder ini kosong</h6>
-            <p class="text-sm text-muted mb-3">Upload file atau buat folder baru untuk memulai.</p>
-            <div class="d-flex gap-2 justify-content-center">
-              <button class="btn btn-sm btn-outline-primary" data-bs-toggle="modal" data-bs-target="#newFolderModal">
-                <i class="fa fa-folder-plus me-1"></i> Folder Baru
+            <div class="drive-empty__title">Folder ini masih kosong</div>
+            <p class="drive-empty__text">Drag &amp; drop file ke sini, atau klik tombol di bawah untuk mulai mengupload.</p>
+            <div class="d-flex gap-2 justify-content-center flex-wrap">
+              <button type="button" class="btn drive-btn drive-btn--ghost" data-bs-toggle="modal" data-bs-target="#newFolderModal">
+                <i class="fa fa-folder-plus text-warning"></i> Folder Baru
               </button>
-              <button class="btn btn-sm btn-primary" id="btnUploadEmpty">
-                <i class="fa fa-cloud-arrow-up me-1"></i> Upload File
+              <button type="button" class="btn drive-btn drive-btn--primary" id="btnUploadEmpty">
+                <i class="fa fa-cloud-arrow-up"></i> Upload File
               </button>
             </div>
           </div>
@@ -132,26 +171,30 @@
         <div id="viewGrid">
           @if ($folders->isNotEmpty())
             <div class="drive-section-header">Folder ({{ $folders->count() }})</div>
-            <div class="drive-grid mb-4">
+            <div class="drive-folder-grid mb-4">
               @foreach ($folders as $folder)
-                <div class="drive-item drive-item--folder drive-searchable" data-id="{{ $folder->id }}" data-name="{{ $folder->name }}">
-                  <a href="{{ route('admin.drive.index', ['folder' => $folder->id]) }}" class="drive-item__link">
-                    <div class="drive-item__icon" @if($folder->folder_color) style="background: {{ $folder->folder_color }}20;" @endif>
+                <div class="drive-folder-card drive-item--folder drive-searchable" data-id="{{ $folder->id }}" data-name="{{ $folder->name }}">
+                  <a href="{{ route('admin.drive.index', ['folder' => $folder->id]) }}" class="drive-folder-card__link">
+                    <div class="drive-folder-card__icon" @if($folder->folder_color) style="background: {{ $folder->folder_color }}22;" @endif>
                       @if ($folder->folder_emoji)
-                        <span style="font-size: 1.75rem;">{{ $folder->folder_emoji }}</span>
+                        <span>{{ $folder->folder_emoji }}</span>
                       @else
-                        <i class="fa fa-folder fa-2x" style="color: {{ $folder->folder_color ?: '#f59e0b' }};"></i>
+                        <i class="fa fa-folder" style="color: {{ $folder->folder_color ?: '#d97706' }};"></i>
                       @endif
                     </div>
-                    <div class="drive-item__name" title="{{ $folder->name }}">{{ $folder->name }}</div>
-                    <div class="drive-item__meta">{{ $folder->children->count() ?? 0 }} item</div>
+                    <div class="drive-folder-card__info">
+                      <div class="drive-folder-card__name" title="{{ $folder->name }}">{{ $folder->name }}</div>
+                      <div class="drive-folder-card__meta">{{ $folder->children->count() ?? 0 }} item</div>
+                    </div>
                   </a>
-                  <div class="drive-item__actions">
-                    <button class="btn btn-sm btn-link text-muted p-0 btn-star" data-id="{{ $folder->id }}" title="Bintang">
+                  <div class="drive-folder-card__actions">
+                    <button type="button" class="drive-icon-btn btn-star" data-id="{{ $folder->id }}" title="Bintang">
                       <i class="fa{{ $folder->is_starred ? 's' : 'r' }} fa-star {{ $folder->is_starred ? 'text-warning' : '' }}"></i>
                     </button>
-                    <div class="dropdown dropup">
-                      <button class="btn btn-sm btn-link text-muted p-0" data-bs-toggle="dropdown"><i class="fa fa-ellipsis-vertical"></i></button>
+                    <div class="dropdown">
+                      <button type="button" class="drive-icon-btn" data-bs-toggle="dropdown" aria-expanded="false">
+                        <i class="fa fa-ellipsis-vertical"></i>
+                      </button>
                       @include('admin.drive.partials.context-menu', ['item' => $folder])
                     </div>
                   </div>
@@ -164,25 +207,44 @@
             <div class="drive-section-header">File ({{ $files->count() }})</div>
             <div class="drive-grid">
               @foreach ($files as $file)
+                @php
+                  $isImg = in_array($file->extension, ['jpg', 'jpeg', 'png', 'gif', 'webp', 'svg']);
+                  $isVid = in_array($file->extension, ['mp4', 'webm', 'ogg', 'm4v', 'mov', 'mkv', 'avi']);
+                @endphp
                 <div class="drive-item drive-item--file drive-searchable" data-id="{{ $file->id }}" data-name="{{ $file->name }}">
                   <div class="drive-item__link btn-preview" data-id="{{ $file->id }}" data-name="{{ $file->name }}" data-ext="{{ $file->extension }}" data-mime="{{ $file->mime_type }}" data-size="{{ $file->human_size }}" data-date="{{ $file->created_at->format('d M Y, H:i') }}" data-url="{{ route('admin.drive.preview', $file) }}" data-download="{{ route('admin.drive.download', $file) }}">
-                    <div class="drive-item__icon">
-                      @if (in_array($file->extension, ['jpg', 'jpeg', 'png', 'gif', 'webp', 'svg']))
+                    <div class="drive-item__preview">
+                      @if ($isImg)
                         <img src="{{ route('admin.drive.preview', $file) }}" alt="{{ $file->name }}" class="drive-item__thumb" loading="lazy">
                       @else
                         <i class="fa {{ $file->icon }} {{ $file->icon_color }} fa-2x"></i>
                       @endif
+                      @if ($isVid)
+                        <span class="drive-item__play-badge"><i class="fa fa-play"></i></span>
+                      @endif
+                      @if ($file->extension)
+                        <span class="drive-item__ext-badge">{{ $file->extension }}</span>
+                      @endif
                     </div>
-                    <div class="drive-item__name" title="{{ $file->name }}">{{ $file->name }}</div>
-                    <div class="drive-item__meta">{{ $file->human_size }}</div>
+                    <div class="drive-item__body">
+                      <div class="drive-item__name" title="{{ $file->name }}">{{ $file->name }}</div>
+                      <div class="drive-item__meta">{{ $file->human_size }} &middot; {{ $file->updated_at->format('d M Y') }}</div>
+                    </div>
                   </div>
                   <div class="drive-item__actions">
-                    <button class="btn btn-sm btn-link text-muted p-0 btn-star" data-id="{{ $file->id }}" title="Bintang">
+                    <button type="button" class="drive-icon-btn btn-star" data-id="{{ $file->id }}" title="Bintang">
                       <i class="fa{{ $file->is_starred ? 's' : 'r' }} fa-star {{ $file->is_starred ? 'text-warning' : '' }}"></i>
                     </button>
-                    <div class="dropdown">
-                      <button class="btn btn-sm btn-link text-muted p-0" data-bs-toggle="dropdown"><i class="fa fa-ellipsis-vertical"></i></button>
-                      @include('admin.drive.partials.context-menu', ['item' => $file])
+                    <div class="d-flex align-items-center gap-1">
+                      <a href="{{ route('admin.drive.download', $file) }}" class="drive-icon-btn" title="Download">
+                        <i class="fa fa-download"></i>
+                      </a>
+                      <div class="dropdown">
+                        <button type="button" class="drive-icon-btn" data-bs-toggle="dropdown" aria-expanded="false">
+                          <i class="fa fa-ellipsis-vertical"></i>
+                        </button>
+                        @include('admin.drive.partials.context-menu', ['item' => $file])
+                      </div>
                     </div>
                   </div>
                 </div>
@@ -193,53 +255,52 @@
 
         {{-- === LIST VIEW === --}}
         <div id="viewList" class="d-none">
-          <div class="card border-0 shadow-sm">
-            <div class="card-body p-0">
-              {{-- List Header --}}
-              <div class="drive-list">
-                <div class="drive-list-item" style="background: #f8fafc; border-bottom: 2px solid #e2e8f0;">
-                  <div class="drive-list-item__icon" style="visibility: hidden;"></div>
-                  <div class="drive-list-item__info"><span class="text-xs text-uppercase fw-bold text-muted">Nama</span></div>
-                  <div class="drive-list-item__size"><span class="text-xs text-uppercase fw-bold text-muted">Ukuran</span></div>
-                  <div class="drive-list-item__date"><span class="text-xs text-uppercase fw-bold text-muted">Diubah</span></div>
-                  <div class="drive-list-item__actions"></div>
-                </div>
+          <div class="drive-list-card">
+            <div class="drive-list">
+              <div class="drive-list-header">
+                <div class="drive-list-item__icon" style="visibility: hidden;"></div>
+                <div class="drive-list-item__info">Nama</div>
+                <div class="drive-list-item__size">Ukuran</div>
+                <div class="drive-list-item__date">Diubah</div>
+                <div class="drive-list-item__actions"></div>
+              </div>
 
-                @foreach ($items as $item)
-                  <div class="drive-list-item drive-searchable" data-name="{{ $item->name }}">
-                    <div class="drive-list-item__icon {{ $item->isFolder() ? 'drive-list-item__icon--folder' : '' }}" @if($item->isFolder() && $item->folder_color) style="background: {{ $item->folder_color }}20;" @endif>
-                      @if ($item->isFile() && in_array($item->extension, ['jpg', 'jpeg', 'png', 'gif', 'webp', 'svg']))
-                        <img src="{{ route('admin.drive.preview', $item) }}" alt="{{ $item->name }}" loading="lazy">
-                      @elseif ($item->isFolder() && $item->folder_emoji)
-                        <span style="font-size: 1.1rem;">{{ $item->folder_emoji }}</span>
-                      @elseif ($item->isFolder())
-                        <i class="fa fa-folder" style="color: {{ $item->folder_color ?: '#f59e0b' }};"></i>
-                      @else
-                        <i class="fa {{ $item->icon }} {{ $item->icon_color }}"></i>
-                      @endif
-                    </div>
-                    <div class="drive-list-item__info">
-                      @if ($item->isFolder())
-                        <a href="{{ route('admin.drive.index', ['folder' => $item->id]) }}" class="drive-list-item__name text-decoration-none">{{ $item->name }}</a>
-                      @else
-                        <span class="drive-list-item__name btn-preview" style="cursor:pointer" data-id="{{ $item->id }}" data-name="{{ $item->name }}" data-ext="{{ $item->extension }}" data-mime="{{ $item->mime_type }}" data-size="{{ $item->human_size }}" data-date="{{ $item->created_at->format('d M Y, H:i') }}" data-url="{{ route('admin.drive.preview', $item) }}" data-download="{{ route('admin.drive.download', $item) }}">{{ $item->name }}</span>
-                      @endif
-                      <div class="drive-list-item__detail">{{ $item->isFolder() ? 'Folder' : strtoupper($item->extension) }}</div>
-                    </div>
-                    <div class="drive-list-item__size">{{ $item->human_size }}</div>
-                    <div class="drive-list-item__date">{{ $item->updated_at->format('d M Y') }}</div>
-                    <div class="drive-list-item__actions">
-                      <button class="btn btn-sm btn-link text-muted p-0 btn-star" data-id="{{ $item->id }}">
-                        <i class="fa{{ $item->is_starred ? 's' : 'r' }} fa-star {{ $item->is_starred ? 'text-warning' : '' }}"></i>
+              @foreach ($items as $item)
+                <div class="drive-list-item drive-searchable" data-name="{{ $item->name }}">
+                  <div class="drive-list-item__icon {{ $item->isFolder() ? 'drive-list-item__icon--folder' : '' }}" @if($item->isFolder() && $item->folder_color) style="background: {{ $item->folder_color }}22;" @endif>
+                    @if ($item->isFile() && in_array($item->extension, ['jpg', 'jpeg', 'png', 'gif', 'webp', 'svg']))
+                      <img src="{{ route('admin.drive.preview', $item) }}" alt="{{ $item->name }}" loading="lazy">
+                    @elseif ($item->isFolder() && $item->folder_emoji)
+                      <span style="font-size: 1.1rem;">{{ $item->folder_emoji }}</span>
+                    @elseif ($item->isFolder())
+                      <i class="fa fa-folder" style="color: {{ $item->folder_color ?: '#d97706' }};"></i>
+                    @else
+                      <i class="fa {{ $item->icon }} {{ $item->icon_color }}"></i>
+                    @endif
+                  </div>
+                  <div class="drive-list-item__info">
+                    @if ($item->isFolder())
+                      <a href="{{ route('admin.drive.index', ['folder' => $item->id]) }}" class="drive-list-item__name text-decoration-none">{{ $item->name }}</a>
+                    @else
+                      <span class="drive-list-item__name btn-preview" style="cursor:pointer" data-id="{{ $item->id }}" data-name="{{ $item->name }}" data-ext="{{ $item->extension }}" data-mime="{{ $item->mime_type }}" data-size="{{ $item->human_size }}" data-date="{{ $item->created_at->format('d M Y, H:i') }}" data-url="{{ route('admin.drive.preview', $item) }}" data-download="{{ route('admin.drive.download', $item) }}">{{ $item->name }}</span>
+                    @endif
+                    <div class="drive-list-item__detail">{{ $item->isFolder() ? 'Folder' : strtoupper($item->extension) }}</div>
+                  </div>
+                  <div class="drive-list-item__size">{{ $item->human_size }}</div>
+                  <div class="drive-list-item__date">{{ $item->updated_at->format('d M Y') }}</div>
+                  <div class="drive-list-item__actions">
+                    <button type="button" class="drive-icon-btn btn-star" data-id="{{ $item->id }}" title="Bintang">
+                      <i class="fa{{ $item->is_starred ? 's' : 'r' }} fa-star {{ $item->is_starred ? 'text-warning' : '' }}"></i>
+                    </button>
+                    <div class="dropdown">
+                      <button type="button" class="drive-icon-btn" data-bs-toggle="dropdown" aria-expanded="false">
+                        <i class="fa fa-ellipsis-vertical"></i>
                       </button>
-                      <div class="dropdown">
-                        <button class="btn btn-sm btn-link text-muted p-0" data-bs-toggle="dropdown"><i class="fa fa-ellipsis-vertical"></i></button>
-                        @include('admin.drive.partials.context-menu', ['item' => $item])
-                      </div>
+                      @include('admin.drive.partials.context-menu', ['item' => $item])
                     </div>
                   </div>
-                @endforeach
-              </div>
+                </div>
+              @endforeach
             </div>
           </div>
         </div>

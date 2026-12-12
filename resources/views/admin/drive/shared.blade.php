@@ -4,12 +4,12 @@
 @section('page_title', 'Dibagikan')
 
 @push('styles')
-<link href="{{ asset('admin/css/drive.css') }}" rel="stylesheet" />
+<link href="{{ asset('admin/css/drive.css') }}?v={{ filemtime(public_path('admin/css/drive.css')) }}" rel="stylesheet" />
 @endpush
 
 @section('content')
-  <div class="row">
-    <div class="col-lg-3 col-xl-2 mb-4">
+  <div class="row g-3 drive-layout">
+    <div class="col-lg-3 col-xl-2 mb-3 mb-lg-0">
       @include('admin.drive.partials.sidebar')
     </div>
 
@@ -17,27 +17,26 @@
       {{-- Shared by me --}}
       <div class="drive-toolbar">
         <div class="drive-toolbar__left">
-          <h6 class="mb-0 fw-bold"><i class="fa fa-share-from-square text-primary me-2"></i> Dibagikan oleh saya</h6>
+          <h6 class="drive-toolbar-title"><i class="fa fa-share-from-square text-primary"></i> Dibagikan oleh saya</h6>
         </div>
       </div>
 
       @if ($sharedByMe->isEmpty())
-        <div class="card border-0 shadow-sm mb-4">
+        <div class="drive-empty-card mb-4">
           <div class="card-body text-center py-4">
             <p class="text-muted mb-0 text-sm">Belum ada file yang Anda bagikan.</p>
           </div>
         </div>
       @else
-        <div class="card border-0 shadow-sm mb-4">
-          <div class="card-body p-0">
-            <div class="drive-list">
-              <div class="drive-list-item" style="background: #f8fafc; border-bottom: 2px solid #e2e8f0;">
-                <div class="drive-list-item__icon" style="visibility: hidden;"></div>
-                <div class="drive-list-item__info"><span class="text-xs text-uppercase fw-bold text-muted">File</span></div>
-                <div class="drive-list-item__size"><span class="text-xs text-uppercase fw-bold text-muted">Ke</span></div>
-                <div class="drive-list-item__date"><span class="text-xs text-uppercase fw-bold text-muted">Tanggal</span></div>
-                <div class="drive-list-item__actions"></div>
-              </div>
+        <div class="drive-list-card mb-4">
+          <div class="drive-list">
+            <div class="drive-list-header">
+              <div class="drive-list-item__icon" style="visibility: hidden;"></div>
+              <div class="drive-list-item__info">File</div>
+              <div class="drive-list-item__size">Ke</div>
+              <div class="drive-list-item__date">Tanggal</div>
+              <div class="drive-list-item__actions"></div>
+            </div>
 
               @foreach ($sharedByMe as $share)
                 <div class="drive-list-item">
@@ -70,7 +69,6 @@
                   </div>
                 </div>
               @endforeach
-            </div>
           </div>
         </div>
       @endif
@@ -78,27 +76,26 @@
       {{-- Shared with me --}}
       <div class="drive-toolbar">
         <div class="drive-toolbar__left">
-          <h6 class="mb-0 fw-bold"><i class="fa fa-share-nodes text-success me-2"></i> Dibagikan kepada saya</h6>
+          <h6 class="drive-toolbar-title"><i class="fa fa-share-nodes text-success"></i> Dibagikan kepada saya</h6>
         </div>
       </div>
 
       @if ($sharedWithMe->isEmpty())
-        <div class="card border-0 shadow-sm">
+        <div class="drive-empty-card">
           <div class="card-body text-center py-4">
             <p class="text-muted mb-0 text-sm">Belum ada file yang dibagikan kepada Anda.</p>
           </div>
         </div>
       @else
-        <div class="card border-0 shadow-sm">
-          <div class="card-body p-0">
-            <div class="drive-list">
-              <div class="drive-list-item" style="background: #f8fafc; border-bottom: 2px solid #e2e8f0;">
-                <div class="drive-list-item__icon" style="visibility: hidden;"></div>
-                <div class="drive-list-item__info"><span class="text-xs text-uppercase fw-bold text-muted">File</span></div>
-                <div class="drive-list-item__size"><span class="text-xs text-uppercase fw-bold text-muted">Dari</span></div>
-                <div class="drive-list-item__date"><span class="text-xs text-uppercase fw-bold text-muted">Permission</span></div>
-                <div class="drive-list-item__actions"></div>
-              </div>
+        <div class="drive-list-card">
+          <div class="drive-list">
+            <div class="drive-list-header">
+              <div class="drive-list-item__icon" style="visibility: hidden;"></div>
+              <div class="drive-list-item__info">File</div>
+              <div class="drive-list-item__size">Dari</div>
+              <div class="drive-list-item__date">Permission</div>
+              <div class="drive-list-item__actions"></div>
+            </div>
 
               @foreach ($sharedWithMe as $share)
                 <div class="drive-list-item">
@@ -121,7 +118,6 @@
                   </div>
                 </div>
               @endforeach
-            </div>
           </div>
         </div>
       @endif
