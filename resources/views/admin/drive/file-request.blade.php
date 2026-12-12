@@ -102,14 +102,14 @@
     $phpUp = $parseIniBytes(ini_get('upload_max_filesize'));
     $phpPost = $parseIniBytes(ini_get('post_max_size'));
     $phpEff = ($phpUp > 0 && $phpPost > 0) ? min($phpUp, $phpPost) : max($phpUp, $phpPost);
-    $frChunkSize = 10 * 1024 * 1024;
+    $frChunkSize = 20 * 1024 * 1024;
     if ($phpEff > 0) {
         $frChunkSize = max(512 * 1024, min($frChunkSize, (int) floor($phpEff * 0.7)));
     }
   @endphp
   <script>
     var CHUNK_SIZE = {{ $frChunkSize }};
-    var CHUNK_CONCURRENCY = 5;
+    var CHUNK_CONCURRENCY = 6;
     var selectedFiles = [];
     var dropZone = document.getElementById('dropZone');
     var fileInput = document.getElementById('fileInput');

@@ -117,10 +117,10 @@
   // ─── Upload (Parallel Chunked for maximum speed & unlimited file size) ───
 
   var metaChunkSize = parseInt(document.querySelector('meta[name="drive-chunk-size"]')?.content || '', 10);
-  var CHUNK_SIZE = (metaChunkSize && metaChunkSize >= 262144) ? metaChunkSize : (4 * 1024 * 1024);
-  var CHUNK_CONCURRENCY = 5;
+  var CHUNK_SIZE = (metaChunkSize && metaChunkSize >= 262144) ? metaChunkSize : (8 * 1024 * 1024);
+  var CHUNK_CONCURRENCY = 6;
   var MAX_CHUNK_RETRIES = 3;
-  var CHUNK_TIMEOUT_MS = 120000;
+  var CHUNK_TIMEOUT_MS = 180000;
   var COMPLETE_TIMEOUT_MS = 600000;
   var activeUploadController = null;
 
