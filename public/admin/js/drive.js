@@ -52,6 +52,44 @@
     });
   }
 
+  function copyToClipboard(text) {
+    if (!text) return Promise.reject(new Error('Teks kosong'));
+
+    function fallbackCopy() {
+      return new Promise(function (resolve, reject) {
+        var textarea = document.createElement('textarea');
+        textarea.value = text;
+        textarea.setAttribute('readonly', '');
+        textarea.style.position = 'fixed';
+        textarea.style.top = '0';
+        textarea.style.left = '-9999px';
+        textarea.style.opacity = '0';
+
+        // Mount inside active Bootstrap modal if one is open (avoids modal focus-trap blocking select/copy)
+        var container = document.querySelector('.modal.show') || document.body;
+        container.appendChild(textarea);
+        textarea.focus();
+        textarea.select();
+        textarea.setSelectionRange(0, textarea.value.length);
+
+        var ok = false;
+        try {
+          ok = document.execCommand('copy');
+        } catch (e) {
+          ok = false;
+        }
+        container.removeChild(textarea);
+        if (ok) resolve();
+        else reject(new Error('Clipboard blocked'));
+      });
+    }
+
+    if (navigator.clipboard && window.isSecureContext) {
+      return navigator.clipboard.writeText(text).catch(fallbackCopy);
+    }
+    return fallbackCopy();
+  }
+
   // ─── View Toggle ───
 
   function initViewToggle() {
@@ -694,6 +732,15 @@
 
   // ─── Share ───
 
+  function showShareLinkBox(url) {
+    var input = document.getElementById('shareLinkUrl');
+    var result = document.getElementById('shareLinkResult');
+    var openBtn = document.getElementById('btnOpenShareLink');
+    if (input) input.value = url;
+    if (openBtn) openBtn.href = url;
+    if (result) result.classList.remove('d-none');
+  }
+
   function initShare() {
     document.addEventListener('click', function (e) {
       var btn = e.target.closest('.btn-share-item');
@@ -704,6 +751,18 @@
       document.getElementById('shareFileName').textContent = btn.getAttribute('data-name');
       document.getElementById('shareLinkResult').classList.add('d-none');
       loadShareUsers();
+
+      // Load existing active public share link if one already exists
+      ajax(driveUrl('/' + currentShareId + '/share-link'))
+        .then(function (data) {
+          if (data && data.exists && data.url) {
+            showShareLinkBox(data.url);
+            var permSel = document.getElementById('shareLinkPermission');
+            if (permSel && data.permission) permSel.value = data.permission;
+          }
+        })
+        .catch(function () {});
+
       new bootstrap.Modal(document.getElementById('shareModal')).show();
     });
 
@@ -712,25 +771,40 @@
       btnCreateLink.addEventListener('click', function () {
         if (!currentShareId) return;
         var permission = document.getElementById('shareLinkPermission').value;
+        btnCreateLink.disabled = true;
 
         ajax(driveUrl('/' + currentShareId + '/share'), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ type: 'link', permission: permission })
         }).then(function (data) {
-          document.getElementById('shareLinkUrl').value = data.url;
-          document.getElementById('shareLinkResult').classList.remove('d-none');
-          showToast(data.message);
-        }).catch(function () { showToast('Gagal membuat link.', 'error'); });
+          showShareLinkBox(data.url);
+          copyToClipboard(data.url)
+            .then(function () { showToast('Link dibuat & otomatis disalin ke clipboard!'); })
+            .catch(function () { showToast(data.message || 'Link berbagi berhasil dibuat.'); });
+        }).catch(function () {
+          showToast('Gagal membuat link.', 'error');
+        }).finally(function () {
+          btnCreateLink.disabled = false;
+        });
       });
     }
 
     var btnCopyLink = document.getElementById('btnCopyLink');
     if (btnCopyLink) {
       btnCopyLink.addEventListener('click', function () {
-        var url = document.getElementById('shareLinkUrl').value;
-        navigator.clipboard.writeText(url).then(function () {
+        var input = document.getElementById('shareLinkUrl');
+        var url = input ? input.value : '';
+        if (!url) return;
+
+        copyToClipboard(url).then(function () {
+          var originalHtml = btnCopyLink.innerHTML;
+          btnCopyLink.innerHTML = '<i class="fa fa-check me-1"></i>Tersalin';
+          setTimeout(function () { btnCopyLink.innerHTML = originalHtml; }, 1600);
           showToast('Link disalin ke clipboard.');
+        }).catch(function () {
+          if (input) { input.focus(); input.select(); }
+          showToast('Gagal menyalin otomatis. Tekan Ctrl+C untuk menyalin.', 'warning');
         });
       });
     }
@@ -779,8 +853,10 @@
     // Copy share link (shared page)
     document.querySelectorAll('.btn-copy-share').forEach(function (btn) {
       btn.addEventListener('click', function () {
-        navigator.clipboard.writeText(this.getAttribute('data-url')).then(function () {
+        copyToClipboard(this.getAttribute('data-url')).then(function () {
           showToast('Link disalin.');
+        }).catch(function () {
+          showToast('Gagal menyalin link.', 'error');
         });
       });
     });
@@ -1299,7 +1375,7 @@
     var btnCopy = document.getElementById('btnCopyQrUrl');
     if (btnCopy) {
       btnCopy.addEventListener('click', function () {
-        navigator.clipboard.writeText(document.getElementById('qrCodeUrl').value).then(function () { showToast('Link disalin.'); });
+        copyToClipboard(document.getElementById('qrCodeUrl').value).then(function () { showToast('Link disalin.'); });
       });
     }
   }
@@ -1501,8 +1577,9 @@
         document.getElementById('fileRequestDesc').value = '';
         loadFileRequests();
         // Copy URL
-        navigator.clipboard.writeText(data.url);
-        showToast('Link disalin ke clipboard.');
+        copyToClipboard(data.url).then(function () {
+          showToast('Link disalin ke clipboard.');
+        }).catch(function () {});
       }).catch(function () { showToast('Gagal.', 'error'); });
     });
 
@@ -1535,7 +1612,7 @@
 
       container.querySelectorAll('.btn-copy-fr-url').forEach(function (btn) {
         btn.addEventListener('click', function () {
-          navigator.clipboard.writeText(this.getAttribute('data-url')).then(function () { showToast('Link disalin.'); });
+          copyToClipboard(this.getAttribute('data-url')).then(function () { showToast('Link disalin.'); });
         });
       });
 

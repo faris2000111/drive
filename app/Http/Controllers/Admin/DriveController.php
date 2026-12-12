@@ -786,6 +786,35 @@ class DriveController extends Controller
     }
 
     /**
+     * Get existing public share link for a file (if any).
+     */
+    public function getShareLink(Request $request, DriveFile $driveFile): JsonResponse
+    {
+        $user = $request->user();
+
+        if ($driveFile->user_id !== $user->id) {
+            abort(403);
+        }
+
+        $share = DriveShare::where('drive_file_id', $driveFile->id)
+            ->where('shared_by', $user->id)
+            ->whereNotNull('token')
+            ->latest()
+            ->first();
+
+        if (! $share || $share->isExpired()) {
+            return response()->json(['exists' => false, 'url' => null]);
+        }
+
+        return response()->json([
+            'exists' => true,
+            'url' => route('drive.shared.access', $share->token),
+            'permission' => $share->permission,
+            'share_id' => $share->id,
+        ]);
+    }
+
+    /**
      * Create share link.
      */
     public function share(Request $request, DriveFile $driveFile): JsonResponse
@@ -803,20 +832,30 @@ class DriveController extends Controller
         ]);
 
         if ($validated['type'] === 'link') {
-            // Create public share link
-            $share = DriveShare::create([
-                'drive_file_id' => $driveFile->id,
-                'shared_by' => $user->id,
-                'shared_with' => null,
-                'token' => DriveShare::generateToken(),
-                'permission' => $validated['permission'],
-            ]);
+            // Reuse existing active public link or create new one
+            $share = DriveShare::where('drive_file_id', $driveFile->id)
+                ->where('shared_by', $user->id)
+                ->whereNotNull('token')
+                ->latest()
+                ->first();
+
+            if ($share && ! $share->isExpired()) {
+                $share->update(['permission' => $validated['permission']]);
+            } else {
+                $share = DriveShare::create([
+                    'drive_file_id' => $driveFile->id,
+                    'shared_by' => $user->id,
+                    'shared_with' => null,
+                    'token' => DriveShare::generateToken(),
+                    'permission' => $validated['permission'],
+                ]);
+            }
 
             $shareUrl = route('drive.shared.access', $share->token);
 
             return response()->json([
                 'success' => true,
-                'message' => 'Link berbagi berhasil dibuat.',
+                'message' => 'Link berbagi siap dibagikan.',
                 'url' => $shareUrl,
                 'share' => $share,
             ]);
@@ -861,32 +900,199 @@ class DriveController extends Controller
     }
 
     /**
-     * Access shared file via token (public route).
+     * Resolve and authorize a public share token (plus optional child file inside a shared folder).
+     *
+     * @return array{share: DriveShare, rootFile: DriveFile, targetFile: DriveFile}
      */
-    public function sharedAccess(string $token)
+    private function resolvePublicShare(string $token, ?int $fileId = null): array
     {
         $share = DriveShare::where('token', $token)
-            ->with('file')
+            ->with(['file', 'sharedBy'])
             ->firstOrFail();
 
         if ($share->isExpired()) {
             abort(410, 'Link berbagi sudah kadaluarsa.');
         }
 
-        $file = $share->file;
-
-        if ($file->isFile()) {
-            return Storage::disk('local')->download($file->path, $file->name);
+        $rootFile = $share->file;
+        if (! $rootFile || $rootFile->is_trashed) {
+            abort(404, 'File tidak ditemukan atau sudah dihapus.');
         }
 
-        // For folders, show contents
-        $items = DriveFile::where('parent_id', $file->id)
-            ->notTrashed()
-            ->orderByRaw("CASE WHEN type = 'folder' THEN 0 ELSE 1 END")
-            ->orderBy('name')
-            ->get();
+        if ($fileId === null || $fileId === $rootFile->id) {
+            return ['share' => $share, 'rootFile' => $rootFile, 'targetFile' => $rootFile];
+        }
 
-        return view('admin.drive.shared-access', compact('file', 'items', 'share'));
+        if (! $rootFile->isFolder()) {
+            abort(403, 'Akses ditolak.');
+        }
+
+        $targetFile = DriveFile::where('id', $fileId)
+            ->where('user_id', $rootFile->user_id)
+            ->notTrashed()
+            ->firstOrFail();
+
+        // Verify targetFile is strictly a descendant of rootFile
+        $cursor = $targetFile->parent;
+        $isDescendant = false;
+        while ($cursor) {
+            if ($cursor->id === $rootFile->id) {
+                $isDescendant = true;
+                break;
+            }
+            $cursor = $cursor->parent;
+        }
+
+        if (! $isDescendant) {
+            abort(403, 'File tidak termasuk dalam folder yang dibagikan.');
+        }
+
+        return ['share' => $share, 'rootFile' => $rootFile, 'targetFile' => $targetFile];
+    }
+
+    /**
+     * Stream a local DriveFile inline with HTTP Range (206 Partial Content) support.
+     */
+    private function streamFileWithRange(Request $request, DriveFile $driveFile): StreamedResponse
+    {
+        $fullPath = Storage::disk('local')->path($driveFile->path);
+        if (! is_file($fullPath)) {
+            abort(404, 'File tidak ditemukan.');
+        }
+
+        $fileSize = (int) filesize($fullPath);
+        $mimeType = $driveFile->mime_type ?: 'application/octet-stream';
+        $safeFilename = str_replace(['"', "\r", "\n"], '', $driveFile->name);
+
+        $start = 0;
+        $end = max(0, $fileSize - 1);
+        $statusCode = 200;
+
+        $headers = [
+            'Content-Type' => $mimeType,
+            'Content-Disposition' => 'inline; filename="' . $safeFilename . '"',
+            'Accept-Ranges' => 'bytes',
+        ];
+
+        $rangeHeader = $request->header('Range');
+        if ($rangeHeader && $fileSize > 0 && preg_match('/bytes=(\d*)-(\d*)/', $rangeHeader, $matches)) {
+            $rangeStart = $matches[1] !== '' ? (int) $matches[1] : null;
+            $rangeEnd = $matches[2] !== '' ? (int) $matches[2] : null;
+
+            if ($rangeStart === null && $rangeEnd !== null) {
+                $start = max(0, $fileSize - $rangeEnd);
+                $end = $fileSize - 1;
+            } else {
+                $start = $rangeStart ?? 0;
+                $end = $rangeEnd !== null ? min($rangeEnd, $fileSize - 1) : $fileSize - 1;
+            }
+
+            if ($start > $end || $start >= $fileSize) {
+                abort(416, 'Requested Range Not Satisfiable');
+            }
+
+            $statusCode = 206;
+            $headers['Content-Range'] = "bytes {$start}-{$end}/{$fileSize}";
+        }
+
+        $length = $fileSize > 0 ? ($end - $start + 1) : 0;
+        $headers['Content-Length'] = (string) $length;
+
+        return response()->stream(function () use ($fullPath, $start, $length) {
+            if ($length <= 0) {
+                return;
+            }
+            $handle = fopen($fullPath, 'rb');
+            if ($handle === false) {
+                return;
+            }
+            try {
+                if ($start > 0) {
+                    fseek($handle, $start);
+                }
+                $remaining = $length;
+                while ($remaining > 0 && ! feof($handle)) {
+                    $chunkSize = min(65536, $remaining);
+                    $buffer = fread($handle, $chunkSize);
+                    if ($buffer === false || $buffer === '') {
+                        break;
+                    }
+                    echo $buffer;
+                    $remaining -= strlen($buffer);
+                    if (ob_get_level() > 0) {
+                        ob_flush();
+                    }
+                    flush();
+                }
+            } finally {
+                fclose($handle);
+            }
+        }, $statusCode, $headers);
+    }
+
+    /**
+     * Access shared file or folder via token (public Google Drive-style viewer, no auth required).
+     */
+    public function sharedAccess(Request $request, string $token): View
+    {
+        $requestedFileId = $request->integer('file') ?: null;
+        $resolved = $this->resolvePublicShare($token, $requestedFileId);
+
+        $share = $resolved['share'];
+        $rootFile = $resolved['rootFile'];
+        $file = $resolved['targetFile'];
+
+        $items = collect();
+        $textPreview = null;
+
+        if ($file->isFolder()) {
+            $items = DriveFile::where('parent_id', $file->id)
+                ->notTrashed()
+                ->orderByRaw("CASE WHEN type = 'folder' THEN 0 ELSE 1 END")
+                ->orderBy('name')
+                ->get();
+        } elseif (in_array(strtolower((string) $file->extension), ['txt', 'md', 'log', 'json', 'csv', 'xml', 'html', 'css', 'js', 'php', 'py'])) {
+            $fullPath = Storage::disk('local')->path($file->path);
+            if (is_file($fullPath)) {
+                $handle = fopen($fullPath, 'rb');
+                if ($handle !== false) {
+                    $textPreview = fread($handle, 200000);
+                    fclose($handle);
+                }
+            }
+        }
+
+        return view('admin.drive.shared-access', compact('file', 'rootFile', 'items', 'share', 'textPreview'));
+    }
+
+    /**
+     * Stream a publicly shared file inline with HTTP Range support (no auth required).
+     */
+    public function sharedStream(Request $request, string $token, ?int $fileId = null): StreamedResponse
+    {
+        $resolved = $this->resolvePublicShare($token, $fileId);
+        $file = $resolved['targetFile'];
+
+        if ($file->isFolder()) {
+            abort(400, 'Tidak bisa men-stream folder.');
+        }
+
+        return $this->streamFileWithRange($request, $file);
+    }
+
+    /**
+     * Download a publicly shared file (no auth required).
+     */
+    public function sharedDownload(string $token, ?int $fileId = null): StreamedResponse
+    {
+        $resolved = $this->resolvePublicShare($token, $fileId);
+        $file = $resolved['targetFile'];
+
+        if ($file->isFolder()) {
+            abort(400, 'Tidak bisa mendownload folder.');
+        }
+
+        return Storage::disk('local')->download($file->path, $file->name);
     }
 
     /**
@@ -941,82 +1147,9 @@ class DriveController extends Controller
             abort(400);
         }
 
-        $fullPath = Storage::disk('local')->path($driveFile->path);
-        if (! is_file($fullPath)) {
-            abort(404, 'File tidak ditemukan.');
-        }
-
         $this->trackAccess($driveFile);
 
-        $fileSize = (int) filesize($fullPath);
-        $mimeType = $driveFile->mime_type ?: 'application/octet-stream';
-        $safeFilename = str_replace(['"', "\r", "\n"], '', $driveFile->name);
-
-        $start = 0;
-        $end = max(0, $fileSize - 1);
-        $statusCode = 200;
-
-        $headers = [
-            'Content-Type' => $mimeType,
-            'Content-Disposition' => 'inline; filename="' . $safeFilename . '"',
-            'Accept-Ranges' => 'bytes',
-        ];
-
-        $rangeHeader = $request->header('Range');
-        if ($rangeHeader && $fileSize > 0 && preg_match('/bytes=(\d*)-(\d*)/', $rangeHeader, $matches)) {
-            $rangeStart = $matches[1] !== '' ? (int) $matches[1] : null;
-            $rangeEnd = $matches[2] !== '' ? (int) $matches[2] : null;
-
-            if ($rangeStart === null && $rangeEnd !== null) {
-                // Suffix range: bytes=-500
-                $start = max(0, $fileSize - $rangeEnd);
-                $end = $fileSize - 1;
-            } else {
-                $start = $rangeStart ?? 0;
-                $end = $rangeEnd !== null ? min($rangeEnd, $fileSize - 1) : $fileSize - 1;
-            }
-
-            if ($start > $end || $start >= $fileSize) {
-                abort(416, 'Requested Range Not Satisfiable');
-            }
-
-            $statusCode = 206;
-            $headers['Content-Range'] = "bytes {$start}-{$end}/{$fileSize}";
-        }
-
-        $length = $fileSize > 0 ? ($end - $start + 1) : 0;
-        $headers['Content-Length'] = (string) $length;
-
-        return response()->stream(function () use ($fullPath, $start, $length) {
-            if ($length <= 0) {
-                return;
-            }
-            $handle = fopen($fullPath, 'rb');
-            if ($handle === false) {
-                return;
-            }
-            try {
-                if ($start > 0) {
-                    fseek($handle, $start);
-                }
-                $remaining = $length;
-                while ($remaining > 0 && ! feof($handle)) {
-                    $chunkSize = min(65536, $remaining);
-                    $buffer = fread($handle, $chunkSize);
-                    if ($buffer === false || $buffer === '') {
-                        break;
-                    }
-                    echo $buffer;
-                    $remaining -= strlen($buffer);
-                    if (ob_get_level() > 0) {
-                        ob_flush();
-                    }
-                    flush();
-                }
-            } finally {
-                fclose($handle);
-            }
-        }, $statusCode, $headers);
+        return $this->streamFileWithRange($request, $driveFile);
     }
 
     // ═══════════════════════════════════════════════════════════════

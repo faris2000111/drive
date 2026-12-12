@@ -181,4 +181,57 @@ class DriveChunkedUploadTest extends TestCase
         $this->assertSame(strlen($payload), $file->size);
         $this->assertSame($payload, Storage::disk('local')->get($file->path));
     }
+
+    public function test_public_share_link_shows_google_drive_video_viewer_without_login(): void
+    {
+        Storage::fake('local');
+        $user = $this->createSuperAdmin();
+
+        $payload = str_repeat('M', 4096);
+        Storage::disk('local')->put("drive/{$user->id}/demo.mp4", $payload);
+
+        $video = DriveFile::create([
+            'user_id' => $user->id,
+            'name' => 'demo-video.mp4',
+            'slug' => 'demo-video-abc123',
+            'type' => 'file',
+            'mime_type' => 'video/mp4',
+            'size' => strlen($payload),
+            'path' => "drive/{$user->id}/demo.mp4",
+            'extension' => 'mp4',
+        ]);
+
+        // Create public share link as owner
+        $shareRes = $this->actingAs($user)->postJson("/admin/drive/{$video->id}/share", [
+            'type' => 'link',
+            'permission' => 'view',
+        ]);
+        $shareRes->assertOk()->assertJson(['success' => true]);
+        $token = $shareRes->json('share.token');
+        $this->assertNotEmpty($token);
+
+        // Verify share-link lookup returns existing link
+        $this->actingAs($user)->getJson("/admin/drive/{$video->id}/share-link")
+            ->assertOk()
+            ->assertJson(['exists' => true]);
+
+        // Log out (guest / unauthenticated public visitor!)
+        auth()->logout();
+
+        // Guest visits /shared/{token} -> sees HTML video player directly (no login redirect!)
+        $viewerRes = $this->get("/shared/{$token}");
+        $viewerRes->assertOk();
+        $viewerRes->assertSee('demo-video.mp4');
+        $viewerRes->assertSee('<video', false);
+        $viewerRes->assertSee("/shared/{$token}/stream", false);
+
+        // Guest streams video with HTTP Range (206 Partial Content) without login
+        $streamRes = $this->get("/shared/{$token}/stream", ['Range' => 'bytes=0-199']);
+        $streamRes->assertStatus(206);
+        $this->assertSame('bytes', $streamRes->headers->get('Accept-Ranges'));
+
+        // Guest downloads file without login
+        $dlRes = $this->get("/shared/{$token}/download");
+        $dlRes->assertOk();
+    }
 }

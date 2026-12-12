@@ -122,6 +122,7 @@ Route::prefix('admin')->middleware(['auth', 'maintenance', 'menu.access'])->name
         Route::post('/{driveFile}/restore', [DriveController::class, 'restore'])->name('restore');
         Route::delete('/{driveFile}/force-delete', [DriveController::class, 'forceDelete'])->name('force-delete');
         Route::post('/{driveFile}/share', [DriveController::class, 'share'])->name('share');
+        Route::get('/{driveFile}/share-link', [DriveController::class, 'getShareLink'])->name('share-link');
         Route::get('/{driveFile}/versions', [DriveController::class, 'versions'])->name('versions');
         Route::post('/{driveFile}/versions/upload', [DriveController::class, 'uploadVersion'])->name('versions.upload');
         Route::post('/{driveFile}/versions/upload-chunk', [DriveController::class, 'uploadVersionChunk'])->name('versions.upload-chunk');
@@ -148,6 +149,8 @@ Route::prefix('admin')->middleware(['auth', 'maintenance', 'menu.access'])->name
 
 // Public shared file access (no auth required)
 Route::get('/shared/{token}', [DriveController::class, 'sharedAccess'])->name('drive.shared.access');
+Route::get('/shared/{token}/stream/{fileId?}', [DriveController::class, 'sharedStream'])->name('drive.shared.stream');
+Route::get('/shared/{token}/download/{fileId?}', [DriveController::class, 'sharedDownload'])->name('drive.shared.download');
 
 // Public file request (no auth required)
 Route::get('/upload-request/{token}', [DriveController::class, 'showFileRequest'])->name('drive.file-request.show');

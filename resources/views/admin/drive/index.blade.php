@@ -399,17 +399,20 @@
                   <option value="edit">Bisa edit</option>
                 </select>
               </div>
-              <button class="btn btn-sm btn-primary w-100" id="btnCreateLink">
+              <button type="button" class="btn btn-sm btn-primary w-100" id="btnCreateLink">
                 <i class="fa fa-link me-1"></i> Buat Link Berbagi
               </button>
               <div id="shareLinkResult" class="mt-3 d-none">
                 <div class="input-group input-group-sm">
-                  <input type="text" id="shareLinkUrl" class="form-control" readonly>
-                  <button class="btn btn-outline-primary" id="btnCopyLink" type="button" title="Copy">
-                    <i class="fa fa-copy"></i>
+                  <input type="text" id="shareLinkUrl" class="form-control" readonly onclick="this.select()">
+                  <button class="btn btn-primary" id="btnCopyLink" type="button" title="Salin Link">
+                    <i class="fa fa-copy me-1"></i>Salin
                   </button>
+                  <a href="#" class="btn btn-outline-secondary" id="btnOpenShareLink" target="_blank" rel="noopener" title="Buka di tab baru">
+                    <i class="fa fa-arrow-up-right-from-square"></i>
+                  </a>
                 </div>
-                <small class="text-success mt-1 d-block"><i class="fa fa-check me-1"></i>Link siap dibagikan</small>
+                <small class="text-success mt-1 d-block"><i class="fa fa-check-circle me-1"></i>Siap dibagikan — publik bisa langsung melihat/menonton tanpa login</small>
               </div>
             </div>
             <div class="tab-pane fade" id="shareUser">
