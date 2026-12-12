@@ -333,7 +333,7 @@ document.addEventListener('DOMContentLoaded', function() {
         confirmButtonText: 'Ya, hapus permanen'
       }).then(function(result) {
         if (result.isConfirmed) {
-          fetch('/admin/drive/admin-panel/file/' + id, {
+          fetch('{{ url("/admin/drive/admin-panel/file") }}/' + id, {
             method: 'DELETE',
             headers: {
               'X-CSRF-TOKEN': document.querySelector('meta[name="csrf-token"]').content,

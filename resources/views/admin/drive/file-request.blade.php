@@ -86,8 +86,29 @@
     </div>
   </div>
 
+  @php
+    $parseIniBytes = static function ($val): int {
+        $val = trim((string) $val);
+        if ($val === '' || $val === '-1') return 0;
+        $unit = strtolower(substr($val, -1));
+        $num = (float) $val;
+        return match ($unit) {
+            'g' => (int) ($num * 1073741824),
+            'm' => (int) ($num * 1048576),
+            'k' => (int) ($num * 1024),
+            default => (int) $num,
+        };
+    };
+    $phpUp = $parseIniBytes(ini_get('upload_max_filesize'));
+    $phpPost = $parseIniBytes(ini_get('post_max_size'));
+    $phpEff = ($phpUp > 0 && $phpPost > 0) ? min($phpUp, $phpPost) : max($phpUp, $phpPost);
+    $frChunkSize = 4 * 1024 * 1024;
+    if ($phpEff > 0) {
+        $frChunkSize = max(512 * 1024, min($frChunkSize, (int) floor($phpEff * 0.7)));
+    }
+  @endphp
   <script>
-    var CHUNK_SIZE = 4 * 1024 * 1024;
+    var CHUNK_SIZE = {{ $frChunkSize }};
     var selectedFiles = [];
     var dropZone = document.getElementById('dropZone');
     var fileInput = document.getElementById('fileInput');
@@ -152,6 +173,7 @@
       return new Promise(function(resolve, reject) {
         var xhr = new XMLHttpRequest();
         xhr.open('POST', chunkEndpoint);
+        xhr.timeout = 120000;
         xhr.setRequestHeader('X-CSRF-TOKEN', csrfToken);
         xhr.setRequestHeader('Accept', 'application/json');
         xhr.setRequestHeader('X-Requested-With', 'XMLHttpRequest');
@@ -168,6 +190,9 @@
             var retryable = [408, 429, 500, 502, 503, 504].indexOf(xhr.status) !== -1;
             reject({ retryable: retryable, message: msg });
           }
+        });
+        xhr.addEventListener('timeout', function() {
+          reject({ retryable: true, message: 'Waktu tunggu server habis (timeout).' });
         });
         xhr.addEventListener('error', function() {
           reject({ retryable: true, message: 'Koneksi terputus.' });

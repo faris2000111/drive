@@ -2,6 +2,31 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, shrink-to-fit=no">
   <meta name="csrf-token" content="{{ csrf_token() }}">
+  @php
+    $parseIniBytes = static function ($val): int {
+        $val = trim((string) $val);
+        if ($val === '' || $val === '-1') return 0;
+        $unit = strtolower(substr($val, -1));
+        $num = (float) $val;
+        return match ($unit) {
+            'g' => (int) ($num * 1073741824),
+            'm' => (int) ($num * 1048576),
+            'k' => (int) ($num * 1024),
+            default => (int) $num,
+        };
+    };
+    $phpUploadMax = $parseIniBytes(ini_get('upload_max_filesize'));
+    $phpPostMax = $parseIniBytes(ini_get('post_max_size'));
+    $phpEffectiveMax = ($phpUploadMax > 0 && $phpPostMax > 0)
+        ? min($phpUploadMax, $phpPostMax)
+        : max($phpUploadMax, $phpPostMax);
+    $safeChunkSize = 4 * 1024 * 1024;
+    if ($phpEffectiveMax > 0) {
+        $safeChunkSize = max(512 * 1024, min($safeChunkSize, (int) floor($phpEffectiveMax * 0.7)));
+    }
+  @endphp
+  <meta name="drive-base-url" content="{{ url('/admin/drive') }}">
+  <meta name="drive-chunk-size" content="{{ $safeChunkSize }}">
   <link rel="apple-touch-icon" sizes="76x76" href="{{ $siteSetting?->apple_touch_icon_url ?? asset('admin/img/apple-icon.png') }}">
   <link rel="icon" type="image/png" href="{{ $siteSetting?->favicon_url ?? asset('admin/img/favicon.png') }}">
   <title>@yield('title', ($siteSetting?->project_name ? $siteSetting->project_name . ' Admin' : config('app.name', 'Admin') . ' Dashboard'))</title>

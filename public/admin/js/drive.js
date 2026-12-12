@@ -5,6 +5,19 @@
   'use strict';
 
   var csrfToken = document.querySelector('meta[name="csrf-token"]')?.content;
+  var driveBaseUrl = (function () {
+    var path = window.location.pathname || '';
+    if (path.indexOf('/admin/drive') !== -1) {
+      return path.replace(/\/admin\/drive(?:\/.*)?$/, '') + '/admin/drive';
+    }
+    var meta = document.querySelector('meta[name="drive-base-url"]')?.content;
+    return (meta || '/admin/drive').replace(/\/+$/, '');
+  })();
+
+  function driveUrl(suffix) {
+    return driveBaseUrl + (suffix.charAt(0) === '/' ? suffix : '/' + suffix);
+  }
+
   var currentRenameId = null;
   var currentMoveId = null;
   var currentShareId = null;
@@ -103,8 +116,10 @@
 
   // ─── Upload (Chunked for unlimited file size) ───
 
-  var CHUNK_SIZE = 4 * 1024 * 1024; // 4 MB per chunk
+  var metaChunkSize = parseInt(document.querySelector('meta[name="drive-chunk-size"]')?.content || '', 10);
+  var CHUNK_SIZE = (metaChunkSize && metaChunkSize >= 262144) ? metaChunkSize : (4 * 1024 * 1024);
   var MAX_CHUNK_RETRIES = 3;
+  var CHUNK_TIMEOUT_MS = 120000;
   var activeUploadController = null;
 
   function formatFileSize(bytes) {
@@ -148,6 +163,7 @@
       if (controller) controller.currentXhr = xhr;
 
       xhr.open('POST', endpoint);
+      xhr.timeout = CHUNK_TIMEOUT_MS;
       xhr.setRequestHeader('X-CSRF-TOKEN', csrfToken);
       xhr.setRequestHeader('Accept', 'application/json');
       xhr.setRequestHeader('X-Requested-With', 'XMLHttpRequest');
@@ -164,16 +180,25 @@
           try {
             resolve(JSON.parse(xhr.responseText));
           } catch (e) {
-            reject({ retryable: false, message: 'Respons server tidak valid.' });
+            console.error('[Drive Upload] Invalid JSON response:', xhr.status, xhr.responseText?.slice(0, 300));
+            reject({ retryable: false, message: 'Respons server tidak valid (bukan JSON).' });
           }
         } else {
+          console.error('[Drive Upload] HTTP error:', xhr.status, endpoint, xhr.responseText?.slice(0, 300));
           var retryable = [408, 429, 500, 502, 503, 504].indexOf(xhr.status) !== -1;
           reject({ retryable: retryable, message: parseErrorResponse(xhr, 'Upload gagal') });
         }
       });
 
+      xhr.addEventListener('timeout', function () {
+        if (controller && controller.currentXhr === xhr) controller.currentXhr = null;
+        console.error('[Drive Upload] Request timed out:', endpoint);
+        reject({ retryable: true, message: 'Waktu tunggu server habis (timeout).' });
+      });
+
       xhr.addEventListener('error', function () {
         if (controller && controller.currentXhr === xhr) controller.currentXhr = null;
+        console.error('[Drive Upload] Network error:', endpoint);
         reject({ retryable: true, message: 'Koneksi terputus saat mengupload.' });
       });
 
@@ -373,8 +398,8 @@
 
         return uploadFileInChunks(
           file,
-          '/admin/drive/upload-chunk',
-          '/admin/drive/upload-chunk/cancel',
+          driveUrl('/upload-chunk'),
+          driveUrl('/upload-chunk/cancel'),
           extraFields,
           controller,
           function (fileLoaded, fileTotal, partNum, partTotal) {
@@ -438,7 +463,7 @@
       var id = btn.getAttribute('data-id');
       var icon = btn.querySelector('i');
 
-      ajax('/admin/drive/' + id + '/star', { method: 'POST' })
+      ajax(driveUrl('/' + id + '/star'), { method: 'POST' })
         .then(function (data) {
           icon.className = data.starred ? 'fas fa-star text-warning' : 'far fa-star';
           showToast(data.message);
@@ -466,7 +491,7 @@
         var newName = document.getElementById('renameInput').value.trim();
         if (!newName || !currentRenameId) return;
 
-        ajax('/admin/drive/' + currentRenameId + '/rename', {
+        ajax(driveUrl('/' + currentRenameId + '/rename'), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ name: newName })
@@ -498,7 +523,7 @@
       btnMoveConfirm.addEventListener('click', function () {
         if (!currentMoveId) return;
 
-        ajax('/admin/drive/' + currentMoveId + '/move', {
+        ajax(driveUrl('/' + currentMoveId + '/move'), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ parent_id: selectedMoveTarget })
@@ -517,7 +542,7 @@
 
     container.innerHTML = '<div class="text-center py-3"><div class="spinner-border spinner-border-sm"></div></div>';
 
-    ajax('/admin/drive/folders/tree').then(function (folders) {
+    ajax(driveUrl('/folders/tree')).then(function (folders) {
       var html = '<a href="#" class="list-group-item list-group-item-action folder-option active" data-id="">' +
         '<i class="fa fa-hard-drive me-2 text-primary"></i> Drive Saya (Root)</a>';
 
@@ -550,7 +575,7 @@
       e.preventDefault();
 
       var id = btn.getAttribute('data-id');
-      ajax('/admin/drive/' + id + '/copy', { method: 'POST' })
+      ajax(driveUrl('/' + id + '/copy'), { method: 'POST' })
         .then(function (data) {
           showToast(data.message);
           setTimeout(function () { window.location.reload(); }, 600);
@@ -580,7 +605,7 @@
         confirmButtonText: 'Ya, hapus'
       }).then(function (result) {
         if (result.isConfirmed) {
-          ajax('/admin/drive/' + id + '/trash', { method: 'POST' })
+          ajax(driveUrl('/' + id + '/trash'), { method: 'POST' })
             .then(function (data) {
               showToast(data.message);
               setTimeout(function () { window.location.reload(); }, 600);
@@ -612,7 +637,7 @@
         if (!currentShareId) return;
         var permission = document.getElementById('shareLinkPermission').value;
 
-        ajax('/admin/drive/' + currentShareId + '/share', {
+        ajax(driveUrl('/' + currentShareId + '/share'), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ type: 'link', permission: permission })
@@ -643,7 +668,7 @@
 
         if (!userId) { showToast('Pilih user terlebih dahulu.', 'warning'); return; }
 
-        ajax('/admin/drive/' + currentShareId + '/share', {
+        ajax(driveUrl('/' + currentShareId + '/share'), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ type: 'user', shared_with: userId, permission: permission })
@@ -665,7 +690,7 @@
           confirmButtonText: 'Ya, hapus'
         }).then(function (result) {
           if (result.isConfirmed) {
-            ajax('/admin/drive/share/' + id, { method: 'DELETE' })
+            ajax(driveUrl('/share/' + id), { method: 'DELETE' })
               .then(function (data) {
                 showToast(data.message);
                 setTimeout(function () { window.location.reload(); }, 600);
@@ -689,7 +714,7 @@
     var select = document.getElementById('shareUserSelect');
     if (!select) return;
 
-    ajax('/admin/drive/users/list').then(function (users) {
+    ajax(driveUrl('/users/list')).then(function (users) {
       var html = '<option value="">-- Pilih user --</option>';
       users.forEach(function (u) {
         html += '<option value="' + u.id + '">' + u.name + ' (' + (u.email || u.username) + ')</option>';
@@ -780,8 +805,8 @@
 
         uploadFileInChunks(
           file,
-          '/admin/drive/' + currentVersionFileId + '/versions/upload-chunk',
-          '/admin/drive/upload-chunk/cancel',
+          driveUrl('/' + currentVersionFileId + '/versions/upload-chunk'),
+          driveUrl('/upload-chunk/cancel'),
           null,
           vController,
           function (loaded, total) {
@@ -807,7 +832,7 @@
     var container = document.getElementById('versionsListContainer');
     container.innerHTML = '<div class="text-center py-3"><div class="spinner-border spinner-border-sm"></div></div>';
 
-    ajax('/admin/drive/' + fileId + '/versions').then(function (data) {
+    ajax(driveUrl('/' + fileId + '/versions')).then(function (data) {
       var html = '<div class="mb-2 p-2 rounded" style="background:#f0fdf4;"><div class="d-flex justify-content-between align-items-center"><div><strong class="text-sm">Versi Saat Ini</strong><br><small class="text-muted">' + data.current.size + ' • ' + data.current.updated_at + '</small></div><span class="badge bg-success">Aktif</span></div></div>';
 
       if (data.versions.length === 0) {
@@ -818,7 +843,7 @@
           html += '<div><strong class="text-sm">Versi ' + v.version_number + '</strong><br><small class="text-muted">' + v.size + ' • ' + v.created_at + ' • ' + v.user + '</small>';
           if (v.note) html += '<br><small class="text-info">' + v.note + '</small>';
           html += '</div><div class="d-flex gap-1">';
-          html += '<a href="/admin/drive/' + fileId + '/versions/' + v.id + '/download" class="btn btn-sm btn-outline-primary" title="Download"><i class="fa fa-download"></i></a>';
+          html += '<a href="' + driveUrl('/' + fileId + '/versions/' + v.id + '/download') + '" class="btn btn-sm btn-outline-primary" title="Download"><i class="fa fa-download"></i></a>';
           html += '<button class="btn btn-sm btn-outline-success btn-restore-version" data-version-id="' + v.id + '" title="Restore"><i class="fa fa-rotate-left"></i></button>';
           html += '</div></div>';
         });
@@ -839,7 +864,7 @@
             cancelButtonText: 'Batal'
           }).then(function (result) {
             if (result.isConfirmed) {
-              ajax('/admin/drive/' + fileId + '/versions/' + versionId + '/restore', { method: 'POST' })
+              ajax(driveUrl('/' + fileId + '/versions/' + versionId + '/restore'), { method: 'POST' })
                 .then(function (data) {
                   showToast(data.message);
                   loadVersions(fileId);
@@ -870,7 +895,7 @@
     var container = document.getElementById('activityListContainer');
     container.innerHTML = '<div class="text-center py-3"><div class="spinner-border spinner-border-sm"></div></div>';
 
-    ajax('/admin/drive/' + fileId + '/activity').then(function (activities) {
+    ajax(driveUrl('/' + fileId + '/activity')).then(function (activities) {
       if (activities.length === 0) {
         container.innerHTML = '<p class="text-muted text-sm text-center py-3">Belum ada aktivitas.</p>';
         return;
@@ -954,7 +979,7 @@
     var body = input.value.trim();
     if (!body || !currentCommentsFileId) return;
 
-    ajax('/admin/drive/' + currentCommentsFileId + '/comments', {
+    ajax(driveUrl('/' + currentCommentsFileId + '/comments'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ body: body })
@@ -969,7 +994,7 @@
     var container = document.getElementById('commentsListContainer');
     container.innerHTML = '<div class="text-center py-2"><div class="spinner-border spinner-border-sm"></div></div>';
 
-    ajax('/admin/drive/' + fileId + '/comments').then(function (comments) {
+    ajax(driveUrl('/' + fileId + '/comments')).then(function (comments) {
       if (comments.length === 0) {
         container.innerHTML = '<p class="text-muted text-sm text-center py-2">Belum ada komentar.</p>';
         return;
@@ -992,7 +1017,7 @@
       container.querySelectorAll('.btn-delete-comment').forEach(function (btn) {
         btn.addEventListener('click', function () {
           var commentId = this.getAttribute('data-comment-id');
-          ajax('/admin/drive/' + currentCommentsFileId + '/comments/' + commentId, { method: 'DELETE' })
+          ajax(driveUrl('/' + currentCommentsFileId + '/comments/' + commentId), { method: 'DELETE' })
             .then(function () { loadComments(currentCommentsFileId); });
         });
       });
@@ -1022,7 +1047,7 @@
         var color = document.getElementById('newTagColor').value;
         if (!name) return;
 
-        ajax('/admin/drive/tags', {
+        ajax(driveUrl('/tags'), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ name: name, color: color })
@@ -1041,8 +1066,8 @@
 
     // Load all user tags and file's current tags
     Promise.all([
-      ajax('/admin/drive/tags'),
-      ajax('/admin/drive/' + fileId + '/tags')
+      ajax(driveUrl('/tags')),
+      ajax(driveUrl('/' + fileId + '/tags'))
     ]).then(function (results) {
       var allTags = results[0];
       var fileTags = results[1];
@@ -1065,7 +1090,7 @@
       container.querySelectorAll('.tag-toggle-btn').forEach(function (btn) {
         btn.addEventListener('click', function () {
           var tagId = this.getAttribute('data-tag-id');
-          ajax('/admin/drive/' + fileId + '/tags', {
+          ajax(driveUrl('/' + fileId + '/tags'), {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ tag_id: tagId })
@@ -1102,7 +1127,7 @@
         if (!currentFolderPasswordId) return;
         var password = document.getElementById('folderPasswordInput').value;
 
-        ajax('/admin/drive/' + currentFolderPasswordId + '/folder-password', {
+        ajax(driveUrl('/' + currentFolderPasswordId + '/folder-password'), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ password: password || null })
@@ -1128,7 +1153,7 @@
 
       Swal.fire({ title: 'Menghitung...', text: 'Menghitung ukuran folder "' + name + '"', allowOutsideClick: false, didOpen: function () { Swal.showLoading(); } });
 
-      ajax('/admin/drive/' + id + '/folder-size').then(function (data) {
+      ajax(driveUrl('/' + id + '/folder-size')).then(function (data) {
         Swal.fire({
           icon: 'info',
           title: 'Ukuran Folder',
@@ -1155,7 +1180,7 @@
       var urlParams = new URLSearchParams(window.location.search);
       var folderId = urlParams.get('folder');
 
-      ajax('/admin/drive/upload-url', {
+      ajax(driveUrl('/upload-url'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ url: url, parent_id: folderId })
@@ -1184,7 +1209,7 @@
       var id = btn.getAttribute('data-id');
       document.getElementById('qrCodeContainer').innerHTML = '<div class="spinner-border spinner-border-sm"></div>';
 
-      ajax('/admin/drive/' + id + '/qr-code').then(function (data) {
+      ajax(driveUrl('/' + id + '/qr-code')).then(function (data) {
         document.getElementById('qrCodeContainer').innerHTML = data.qr_svg;
         document.getElementById('qrCodeUrl').value = data.url;
         new bootstrap.Modal(document.getElementById('qrCodeModal')).show();
@@ -1213,7 +1238,7 @@
       document.getElementById('editorFileName').textContent = btn.getAttribute('data-name');
       document.getElementById('editorContent').value = 'Memuat...';
 
-      ajax('/admin/drive/' + currentEditorFileId + '/content').then(function (data) {
+      ajax(driveUrl('/' + currentEditorFileId + '/content')).then(function (data) {
         document.getElementById('editorContent').value = data.content;
         new bootstrap.Modal(document.getElementById('editorModal')).show();
       }).catch(function () { showToast('Gagal memuat file.', 'error'); });
@@ -1225,7 +1250,7 @@
         if (!currentEditorFileId) return;
         var content = document.getElementById('editorContent').value;
 
-        ajax('/admin/drive/' + currentEditorFileId + '/content', {
+        ajax(driveUrl('/' + currentEditorFileId + '/content'), {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ content: content })
@@ -1276,7 +1301,7 @@
     if (btnSave) {
       btnSave.addEventListener('click', function () {
         if (!currentFolderAppearanceId) return;
-        ajax('/admin/drive/' + currentFolderAppearanceId + '/folder-appearance', {
+        ajax(driveUrl('/' + currentFolderAppearanceId + '/folder-appearance'), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ color: selectedFolderColor, emoji: selectedFolderEmoji })
@@ -1312,7 +1337,7 @@
         var val = document.getElementById('expiryInput').value;
         if (!val) { showToast('Pilih tanggal.', 'warning'); return; }
 
-        ajax('/admin/drive/' + currentExpiryFileId + '/expiry', {
+        ajax(driveUrl('/' + currentExpiryFileId + '/expiry'), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ expires_at: val })
@@ -1327,7 +1352,7 @@
     if (btnRemove) {
       btnRemove.addEventListener('click', function () {
         if (!currentExpiryFileId) return;
-        ajax('/admin/drive/' + currentExpiryFileId + '/expiry', {
+        ajax(driveUrl('/' + currentExpiryFileId + '/expiry'), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ expires_at: null })
@@ -1352,7 +1377,7 @@
       var urlParams = new URLSearchParams(window.location.search);
       var folderId = urlParams.get('folder');
 
-      ajax('/admin/drive/create-text-file', {
+      ajax(driveUrl('/create-text-file'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ name: name, content: '', parent_id: folderId })
@@ -1380,7 +1405,7 @@
       var maxSizeInput = parseInt(document.getElementById('fileRequestMaxSize').value, 10);
       var maxFileSizeKb = isNaN(maxSizeInput) || maxSizeInput <= 0 ? 0 : maxSizeInput * 1024;
 
-      ajax('/admin/drive/file-requests', {
+      ajax(driveUrl('/file-requests'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -1412,7 +1437,7 @@
     var container = document.getElementById('fileRequestsList');
     if (!container) return;
 
-    ajax('/admin/drive/file-requests').then(function (requests) {
+    ajax(driveUrl('/file-requests')).then(function (requests) {
       if (requests.length === 0) {
         container.innerHTML = '<p class="text-muted text-sm text-center">Belum ada file request.</p>';
         return;
@@ -1437,7 +1462,7 @@
       container.querySelectorAll('.btn-delete-fr').forEach(function (btn) {
         btn.addEventListener('click', function () {
           var id = this.getAttribute('data-id');
-          ajax('/admin/drive/file-requests/' + id, { method: 'DELETE' }).then(function () {
+          ajax(driveUrl('/file-requests/' + id), { method: 'DELETE' }).then(function () {
             showToast('Dihapus.');
             loadFileRequests();
           });
@@ -1465,7 +1490,7 @@
 
       if (ids.length === 0) { showToast('Tidak ada file.', 'warning'); return; }
 
-      ajax('/admin/drive/batch-rename', {
+      ajax(driveUrl('/batch-rename'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ ids: ids, pattern: pattern, start_number: startNum })
