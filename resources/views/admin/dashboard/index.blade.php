@@ -121,14 +121,25 @@ function dashFormatBytes($bytes) {
     <div class="col-xl-2 col-md-4 col-6">
       <div class="card dash-card shadow-sm">
         <div class="dash-storage">
-          <div class="d-flex justify-content-between align-items-center">
-            <span style="font-size:0.7rem;font-weight:600;color:#6b7280;">PENYIMPANAN</span>
-            <span style="font-size:0.75rem;font-weight:800;color:{{ $storagePercentage > 90 ? '#ef4444' : ($storagePercentage > 70 ? '#f59e0b' : '#4f46e5') }};">{{ $storagePercentage }}%</span>
-          </div>
-          <div class="dash-storage__bar">
-            <div class="dash-storage__fill" style="width:{{ $storagePercentage }}%;background:{{ $storagePercentage > 90 ? '#ef4444' : ($storagePercentage > 70 ? '#f59e0b' : '#4f46e5') }};"></div>
-          </div>
-          <div style="font-size:0.65rem;color:#9ca3af;">{{ dashFormatBytes($myStorage) }} / {{ dashFormatBytes($maxStorage) }}</div>
+          @if ($maxStorage === 0)
+            <div class="d-flex justify-content-between align-items-center">
+              <span style="font-size:0.7rem;font-weight:600;color:#6b7280;">PENYIMPANAN</span>
+              <span style="font-size:0.7rem;font-weight:800;color:#10b981;"><i class="fa fa-infinity me-1"></i>Unlimited</span>
+            </div>
+            <div class="dash-storage__bar">
+              <div class="dash-storage__fill" style="width:100%;background:linear-gradient(90deg,#10b981,#3b82f6);opacity:0.35;"></div>
+            </div>
+            <div style="font-size:0.65rem;color:#9ca3af;">{{ dashFormatBytes($myStorage) }} / Unlimited</div>
+          @else
+            <div class="d-flex justify-content-between align-items-center">
+              <span style="font-size:0.7rem;font-weight:600;color:#6b7280;">PENYIMPANAN</span>
+              <span style="font-size:0.75rem;font-weight:800;color:{{ $storagePercentage > 90 ? '#ef4444' : ($storagePercentage > 70 ? '#f59e0b' : '#4f46e5') }};">{{ $storagePercentage }}%</span>
+            </div>
+            <div class="dash-storage__bar">
+              <div class="dash-storage__fill" style="width:{{ $storagePercentage }}%;background:{{ $storagePercentage > 90 ? '#ef4444' : ($storagePercentage > 70 ? '#f59e0b' : '#4f46e5') }};"></div>
+            </div>
+            <div style="font-size:0.65rem;color:#9ca3af;">{{ dashFormatBytes($myStorage) }} / {{ dashFormatBytes($maxStorage) }}</div>
+          @endif
         </div>
       </div>
     </div>

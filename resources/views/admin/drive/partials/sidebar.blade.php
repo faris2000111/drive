@@ -56,14 +56,27 @@ if (!function_exists('formatBytes')) {
           <i class="fa fa-cloud" style="color: #9ca3af; font-size: 0.8rem;"></i>
           <span style="font-size: 0.72rem; font-weight: 600; color: #6b7280;">Penyimpanan</span>
         </div>
-        <span style="font-size: 0.68rem; font-weight: 700; color: {{ $percentage > 90 ? '#ef4444' : ($percentage > 70 ? '#f59e0b' : '#4f46e5') }};">{{ $percentage }}%</span>
+        @if ($maxStorage === 0)
+          <span style="font-size: 0.68rem; font-weight: 700; color: #10b981;"><i class="fa fa-infinity me-1"></i>Unlimited</span>
+        @else
+          <span style="font-size: 0.68rem; font-weight: 700; color: {{ $percentage > 90 ? '#ef4444' : ($percentage > 70 ? '#f59e0b' : '#4f46e5') }};">{{ $percentage }}%</span>
+        @endif
       </div>
-      <div class="progress" style="height: 6px; border-radius: 3px; background: #f3f4f6;">
-        <div class="progress-bar" style="width: {{ $percentage }}%; background: {{ $percentage > 90 ? '#ef4444' : ($percentage > 70 ? '#f59e0b' : '#4f46e5') }}; border-radius: 3px;"></div>
-      </div>
-      <div style="font-size: 0.68rem; color: #9ca3af; margin-top: 0.4rem;">
-        {{ formatBytes($totalUsed) }} / {{ formatBytes($maxStorage) }}
-      </div>
+      @if ($maxStorage === 0)
+        <div class="progress" style="height: 6px; border-radius: 3px; background: #f3f4f6;">
+          <div class="progress-bar" style="width: 100%; background: linear-gradient(90deg, #10b981, #3b82f6); opacity: 0.35; border-radius: 3px;"></div>
+        </div>
+        <div style="font-size: 0.68rem; color: #9ca3af; margin-top: 0.4rem;">
+          {{ formatBytes($totalUsed) }} / Unlimited
+        </div>
+      @else
+        <div class="progress" style="height: 6px; border-radius: 3px; background: #f3f4f6;">
+          <div class="progress-bar" style="width: {{ $percentage }}%; background: {{ $percentage > 90 ? '#ef4444' : ($percentage > 70 ? '#f59e0b' : '#4f46e5') }}; border-radius: 3px;"></div>
+        </div>
+        <div style="font-size: 0.68rem; color: #9ca3af; margin-top: 0.4rem;">
+          {{ formatBytes($totalUsed) }} / {{ formatBytes($maxStorage) }}
+        </div>
+      @endif
     </div>
   </div>
 </div>

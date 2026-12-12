@@ -74,12 +74,21 @@
       <div id="uploadProgress" class="d-none mb-3">
         <div class="card border-0 shadow-sm">
           <div class="card-body py-3">
-            <div class="d-flex align-items-center">
-              <div class="spinner-border spinner-border-sm text-primary me-2" role="status"></div>
-              <span id="uploadText" class="text-sm">Mengupload...</span>
+            <div class="d-flex align-items-center justify-content-between gap-2">
+              <div class="d-flex align-items-center min-w-0">
+                <div class="spinner-border spinner-border-sm text-primary me-2 flex-shrink-0" role="status"></div>
+                <span id="uploadText" class="text-sm text-truncate">Mengupload...</span>
+              </div>
+              <button type="button" class="btn btn-xs btn-outline-danger flex-shrink-0 mb-0" id="btnCancelUpload">
+                <i class="fa fa-times me-1"></i>Batal
+              </button>
             </div>
-            <div class="progress mt-2" style="height: 4px; border-radius: 2px;">
-              <div class="progress-bar bg-primary" id="uploadBar" style="width: 0%; transition: width 0.3s;"></div>
+            <div class="progress mt-2" style="height: 6px; border-radius: 3px;">
+              <div class="progress-bar bg-primary" id="uploadBar" style="width: 0%; transition: width 0.2s;"></div>
+            </div>
+            <div class="d-flex justify-content-between mt-1">
+              <small id="uploadSubText" class="text-muted" style="font-size: 0.72rem;"></small>
+              <small id="uploadSpeedText" class="text-muted" style="font-size: 0.72rem;"></small>
             </div>
           </div>
         </div>
@@ -404,6 +413,12 @@
               <input type="file" id="versionFileInput" class="form-control">
               <button class="btn btn-primary" id="btnUploadVersion" type="button">Upload</button>
             </div>
+            <div id="versionUploadProgress" class="d-none mt-2">
+              <div class="progress" style="height: 5px; border-radius: 3px;">
+                <div class="progress-bar bg-primary" id="versionUploadBar" style="width: 0%; transition: width 0.2s;"></div>
+              </div>
+              <small id="versionUploadText" class="text-muted" style="font-size: 0.72rem;">Mengupload... 0%</small>
+            </div>
           </div>
           <hr>
           <div id="versionsListContainer" style="max-height:300px;overflow-y:auto;">
@@ -673,7 +688,8 @@
             </div>
             <div class="col-6 mb-3">
               <label class="form-label text-sm fw-bold">Maks ukuran (MB)</label>
-              <input type="number" id="fileRequestMaxSize" class="form-control form-control-sm" value="50" min="1" max="100">
+              <input type="number" id="fileRequestMaxSize" class="form-control form-control-sm" value="0" min="0" placeholder="0 = Unlimited">
+              <small class="text-muted" style="font-size:0.7rem;">0 = tanpa batas ukuran</small>
             </div>
           </div>
           <button class="btn btn-sm btn-primary w-100" id="btnCreateFileRequest"><i class="fa fa-plus me-1"></i>Buat Upload Link</button>
@@ -708,5 +724,5 @@
 @endsection
 
 @push('scripts')
-<script src="{{ asset('admin/js/drive.js') }}"></script>
+<script src="{{ asset('admin/js/drive.js') }}?v={{ filemtime(public_path('admin/js/drive.js')) }}"></script>
 @endpush

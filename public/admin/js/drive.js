@@ -101,18 +101,197 @@
     });
   }
 
-  // ─── Upload ───
+  // ─── Upload (Chunked for unlimited file size) ───
+
+  var CHUNK_SIZE = 4 * 1024 * 1024; // 4 MB per chunk
+  var MAX_CHUNK_RETRIES = 3;
+  var activeUploadController = null;
+
+  function formatFileSize(bytes) {
+    if (!bytes || bytes <= 0) return '0 B';
+    var units = ['B', 'KB', 'MB', 'GB', 'TB'];
+    var i = 0;
+    var val = bytes;
+    while (val >= 1024 && i < units.length - 1) {
+      val /= 1024;
+      i++;
+    }
+    return val.toFixed(i >= 2 ? 2 : 1) + ' ' + units[i];
+  }
+
+  function generateUploadId() {
+    if (window.crypto && typeof window.crypto.randomUUID === 'function') {
+      return window.crypto.randomUUID().replace(/-/g, '');
+    }
+    return 'u' + Date.now().toString(36) + Math.random().toString(36).slice(2, 12);
+  }
+
+  function parseErrorResponse(xhr, fallback) {
+    try {
+      var json = JSON.parse(xhr.responseText);
+      if (json.message) return json.message;
+      if (json.errors) {
+        var firstKey = Object.keys(json.errors)[0];
+        if (firstKey && json.errors[firstKey][0]) return json.errors[firstKey][0];
+      }
+    } catch (e) {}
+    return fallback + (xhr.status ? ' (HTTP ' + xhr.status + ')' : '');
+  }
+
+  function sendChunkRequest(endpoint, formData, controller, onChunkProgress) {
+    return new Promise(function (resolve, reject) {
+      if (controller && controller.aborted) {
+        return reject({ aborted: true });
+      }
+
+      var xhr = new XMLHttpRequest();
+      if (controller) controller.currentXhr = xhr;
+
+      xhr.open('POST', endpoint);
+      xhr.setRequestHeader('X-CSRF-TOKEN', csrfToken);
+      xhr.setRequestHeader('Accept', 'application/json');
+      xhr.setRequestHeader('X-Requested-With', 'XMLHttpRequest');
+
+      xhr.upload.addEventListener('progress', function (e) {
+        if (e.lengthComputable && typeof onChunkProgress === 'function') {
+          onChunkProgress(e.loaded, e.total);
+        }
+      });
+
+      xhr.addEventListener('load', function () {
+        if (controller && controller.currentXhr === xhr) controller.currentXhr = null;
+        if (xhr.status >= 200 && xhr.status < 300) {
+          try {
+            resolve(JSON.parse(xhr.responseText));
+          } catch (e) {
+            reject({ retryable: false, message: 'Respons server tidak valid.' });
+          }
+        } else {
+          var retryable = [408, 429, 500, 502, 503, 504].indexOf(xhr.status) !== -1;
+          reject({ retryable: retryable, message: parseErrorResponse(xhr, 'Upload gagal') });
+        }
+      });
+
+      xhr.addEventListener('error', function () {
+        if (controller && controller.currentXhr === xhr) controller.currentXhr = null;
+        reject({ retryable: true, message: 'Koneksi terputus saat mengupload.' });
+      });
+
+      xhr.addEventListener('abort', function () {
+        if (controller && controller.currentXhr === xhr) controller.currentXhr = null;
+        reject({ aborted: true });
+      });
+
+      xhr.send(formData);
+    });
+  }
+
+  function uploadFileInChunks(file, endpoint, cancelEndpoint, extraFields, controller, onProgress) {
+    var uploadId = generateUploadId();
+    var totalSize = file.size;
+    var totalChunks = Math.max(1, Math.ceil(totalSize / CHUNK_SIZE));
+    var chunkIndex = 0;
+
+    if (controller) {
+      controller.activeUploadId = uploadId;
+      controller.cancelEndpoint = cancelEndpoint;
+    }
+
+    function sendNextChunk() {
+      if (controller && controller.aborted) {
+        return Promise.reject({ aborted: true });
+      }
+
+      var start = chunkIndex * CHUNK_SIZE;
+      var end = Math.min(totalSize, start + CHUNK_SIZE);
+      var blob = file.slice(start, end);
+      var chunkBytes = end - start;
+      var attempt = 0;
+
+      function tryUpload() {
+        var formData = new FormData();
+        formData.append('upload_id', uploadId);
+        formData.append('chunk', blob, file.name);
+        formData.append('chunk_index', String(chunkIndex));
+        formData.append('chunk_offset', String(start));
+        formData.append('total_chunks', String(totalChunks));
+        formData.append('total_size', String(totalSize));
+        formData.append('filename', file.name);
+        formData.append('mime_type', file.type || 'application/octet-stream');
+
+        if (extraFields) {
+          Object.keys(extraFields).forEach(function (key) {
+            if (extraFields[key] !== null && extraFields[key] !== undefined && extraFields[key] !== '') {
+              formData.append(key, String(extraFields[key]));
+            }
+          });
+        }
+
+        return sendChunkRequest(endpoint, formData, controller, function (loaded, total) {
+          if (typeof onProgress === 'function') {
+            var ratio = total > 0 ? Math.min(1, loaded / total) : 1;
+            var fileUploaded = Math.min(totalSize, start + Math.round(chunkBytes * ratio));
+            onProgress(fileUploaded, totalSize, chunkIndex + 1, totalChunks);
+          }
+        }).catch(function (err) {
+          if (err && err.aborted) throw err;
+          if (err && err.retryable && attempt < MAX_CHUNK_RETRIES) {
+            attempt++;
+            var delayMs = attempt * 1500;
+            return new Promise(function (res) { setTimeout(res, delayMs); }).then(tryUpload);
+          }
+          throw err;
+        });
+      }
+
+      return tryUpload().then(function (data) {
+        if (typeof onProgress === 'function') {
+          onProgress(end, totalSize, chunkIndex + 1, totalChunks);
+        }
+        chunkIndex++;
+        if (chunkIndex < totalChunks) {
+          return sendNextChunk();
+        }
+        if (controller && controller.activeUploadId === uploadId) {
+          controller.activeUploadId = null;
+        }
+        return data;
+      });
+    }
+
+    return sendNextChunk();
+  }
 
   function initUpload() {
     var btnUpload = document.getElementById('btnUpload');
     var btnUploadEmpty = document.getElementById('btnUploadEmpty');
     var btnSidebarUpload = document.getElementById('btnSidebarUpload');
+    var btnCancelUpload = document.getElementById('btnCancelUpload');
     var fileInput = document.getElementById('fileInput');
     var dropZone = document.getElementById('dropZone');
 
     if (btnUpload) btnUpload.addEventListener('click', function () { fileInput.click(); });
     if (btnUploadEmpty) btnUploadEmpty.addEventListener('click', function () { fileInput.click(); });
     if (btnSidebarUpload) btnSidebarUpload.addEventListener('click', function () { fileInput.click(); });
+
+    if (btnCancelUpload) {
+      btnCancelUpload.addEventListener('click', function () {
+        if (!activeUploadController) return;
+        activeUploadController.aborted = true;
+        if (activeUploadController.currentXhr) {
+          activeUploadController.currentXhr.abort();
+        }
+        if (activeUploadController.activeUploadId && activeUploadController.cancelEndpoint) {
+          var fd = new FormData();
+          fd.append('upload_id', activeUploadController.activeUploadId);
+          fetch(activeUploadController.cancelEndpoint, {
+            method: 'POST',
+            headers: { 'X-CSRF-TOKEN': csrfToken, 'Accept': 'application/json' },
+            body: fd
+          }).catch(function () {});
+        }
+      });
+    }
 
     if (fileInput) {
       fileInput.addEventListener('change', function () {
@@ -153,55 +332,98 @@
     }
   }
 
-  function uploadFiles(files) {
+  function uploadFiles(fileList) {
+    if (activeUploadController) {
+      showToast('Masih ada proses upload yang berjalan.', 'warning');
+      return;
+    }
+
+    var files = Array.prototype.slice.call(fileList);
+    if (files.length === 0) return;
+
     var progressEl = document.getElementById('uploadProgress');
     var progressBar = document.getElementById('uploadBar');
     var progressText = document.getElementById('uploadText');
+    var progressSubText = document.getElementById('uploadSubText');
+    var progressSpeedText = document.getElementById('uploadSpeedText');
 
-    if (progressEl) progressEl.classList.remove('d-none');
-    if (progressBar) progressBar.style.width = '0%';
-
-    var formData = new FormData();
-    for (var i = 0; i < files.length; i++) {
-      formData.append('files[]', files[i]);
-    }
+    var totalBytesAll = files.reduce(function (sum, f) { return sum + f.size; }, 0);
+    var completedBytesBefore = 0;
+    var startedAt = Date.now();
 
     var urlParams = new URLSearchParams(window.location.search);
     var folderId = urlParams.get('folder');
-    if (folderId) formData.append('parent_id', folderId);
+    var extraFields = folderId ? { parent_id: folderId } : {};
 
-    var xhr = new XMLHttpRequest();
-    xhr.open('POST', '/admin/drive/upload');
-    xhr.setRequestHeader('X-CSRF-TOKEN', csrfToken);
-    xhr.setRequestHeader('Accept', 'application/json');
+    var controller = { aborted: false, currentXhr: null, activeUploadId: null, cancelEndpoint: null };
+    activeUploadController = controller;
 
-    xhr.upload.addEventListener('progress', function (e) {
-      if (e.lengthComputable) {
-        var pct = Math.round((e.loaded / e.total) * 100);
-        if (progressBar) progressBar.style.width = pct + '%';
-        if (progressText) progressText.textContent = 'Mengupload... ' + pct + '%';
-      }
+    if (progressEl) progressEl.classList.remove('d-none');
+    if (progressBar) progressBar.style.width = '0%';
+    if (progressText) progressText.textContent = 'Menyiapkan upload...';
+    if (progressSubText) progressSubText.textContent = '0 B / ' + formatFileSize(totalBytesAll);
+    if (progressSpeedText) progressSpeedText.textContent = '';
+
+    var uploadedCount = 0;
+    var chain = Promise.resolve();
+
+    files.forEach(function (file, idx) {
+      chain = chain.then(function () {
+        if (controller.aborted) return Promise.reject({ aborted: true });
+
+        return uploadFileInChunks(
+          file,
+          '/admin/drive/upload-chunk',
+          '/admin/drive/upload-chunk/cancel',
+          extraFields,
+          controller,
+          function (fileLoaded, fileTotal, partNum, partTotal) {
+            var overallLoaded = completedBytesBefore + fileLoaded;
+            var pct = totalBytesAll > 0 ? Math.min(100, Math.round((overallLoaded / totalBytesAll) * 100)) : 100;
+            var prefix = files.length > 1 ? '(' + (idx + 1) + '/' + files.length + ') ' : '';
+
+            if (progressBar) progressBar.style.width = pct + '%';
+            if (progressText) progressText.textContent = prefix + file.name + ' — ' + pct + '%';
+            if (progressSubText) {
+              progressSubText.textContent = formatFileSize(overallLoaded) + ' / ' + formatFileSize(totalBytesAll) +
+                (partTotal > 1 ? ' (bagian ' + partNum + '/' + partTotal + ')' : '');
+            }
+
+            var elapsedSec = (Date.now() - startedAt) / 1000;
+            if (progressSpeedText && elapsedSec > 0.5 && overallLoaded > 0) {
+              var bytesPerSec = overallLoaded / elapsedSec;
+              var remainingBytes = Math.max(0, totalBytesAll - overallLoaded);
+              var etaSec = bytesPerSec > 0 ? Math.ceil(remainingBytes / bytesPerSec) : 0;
+              var etaLabel = etaSec >= 60
+                ? Math.floor(etaSec / 60) + 'm ' + (etaSec % 60) + 'd'
+                : etaSec + 'd';
+              progressSpeedText.textContent = formatFileSize(bytesPerSec) + '/s' + (etaSec > 0 ? ' • sisa ~' + etaLabel : '');
+            }
+          }
+        ).then(function () {
+          completedBytesBefore += file.size;
+          uploadedCount++;
+        });
+      });
     });
 
-    xhr.addEventListener('load', function () {
+    chain.then(function () {
+      activeUploadController = null;
       if (progressEl) progressEl.classList.add('d-none');
-      if (xhr.status >= 200 && xhr.status < 300) {
-        var data = JSON.parse(xhr.responseText);
-        showToast(data.message);
-        setTimeout(function () { window.location.reload(); }, 800);
+      showToast(uploadedCount + ' file berhasil diupload.');
+      setTimeout(function () { window.location.reload(); }, 800);
+    }).catch(function (err) {
+      activeUploadController = null;
+      if (progressEl) progressEl.classList.add('d-none');
+      if (err && err.aborted) {
+        showToast('Upload dibatalkan.', 'info');
       } else {
-        var err = 'Upload gagal.';
-        try { err = JSON.parse(xhr.responseText).message || err; } catch (e) {}
-        showToast(err, 'error');
+        showToast((err && err.message) ? err.message : 'Upload gagal.', 'error');
+      }
+      if (uploadedCount > 0) {
+        setTimeout(function () { window.location.reload(); }, 1200);
       }
     });
-
-    xhr.addEventListener('error', function () {
-      if (progressEl) progressEl.classList.add('d-none');
-      showToast('Upload gagal. Periksa koneksi Anda.', 'error');
-    });
-
-    xhr.send(formData);
   }
 
   // ─── Star Toggle ───
@@ -504,8 +726,8 @@
 
       if (['jpg', 'jpeg', 'png', 'gif', 'webp', 'svg'].includes(ext)) {
         content.innerHTML = '<img src="' + url + '" alt="' + name + '" style="max-width:100%;max-height:80vh;">';
-      } else if (['mp4', 'webm', 'ogg'].includes(ext)) {
-        content.innerHTML = '<video controls autoplay style="max-width:100%;max-height:80vh;"><source src="' + url + '" type="' + mime + '"></video>';
+      } else if (['mp4', 'webm', 'ogg', 'm4v', 'mov'].includes(ext)) {
+        content.innerHTML = '<video controls autoplay preload="metadata" style="max-width:100%;max-height:80vh;"><source src="' + url + '" type="' + mime + '"></video>';
       } else if (['mp3', 'wav', 'ogg', 'flac'].includes(ext)) {
         content.innerHTML = '<div style="padding:3rem;width:100%;text-align:center;"><i class="fa fa-music fa-3x text-white mb-3" style="display:block;"></i><audio controls autoplay style="width:100%;max-width:400px;"><source src="' + url + '" type="' + mime + '"></audio></div>';
       } else if (ext === 'pdf') {
@@ -545,18 +767,38 @@
         var fileInput = document.getElementById('versionFileInput');
         if (!fileInput.files.length || !currentVersionFileId) return;
 
-        var formData = new FormData();
-        formData.append('file', fileInput.files[0]);
+        var file = fileInput.files[0];
+        var vProgress = document.getElementById('versionUploadProgress');
+        var vBar = document.getElementById('versionUploadBar');
+        var vText = document.getElementById('versionUploadText');
+        var vController = { aborted: false, currentXhr: null, activeUploadId: null, cancelEndpoint: null };
 
-        fetch('/admin/drive/' + currentVersionFileId + '/versions/upload', {
-          method: 'POST',
-          headers: { 'X-CSRF-TOKEN': csrfToken, 'Accept': 'application/json' },
-          body: formData
-        }).then(function (r) { return r.json(); }).then(function (data) {
-          showToast(data.message);
+        btnUploadVersion.disabled = true;
+        if (vProgress) vProgress.classList.remove('d-none');
+        if (vBar) vBar.style.width = '0%';
+        if (vText) vText.textContent = 'Mengupload... 0%';
+
+        uploadFileInChunks(
+          file,
+          '/admin/drive/' + currentVersionFileId + '/versions/upload-chunk',
+          '/admin/drive/upload-chunk/cancel',
+          null,
+          vController,
+          function (loaded, total) {
+            var pct = total > 0 ? Math.min(100, Math.round((loaded / total) * 100)) : 100;
+            if (vBar) vBar.style.width = pct + '%';
+            if (vText) vText.textContent = 'Mengupload... ' + pct + '% (' + formatFileSize(loaded) + ' / ' + formatFileSize(total) + ')';
+          }
+        ).then(function (data) {
+          showToast(data.message || 'Versi baru berhasil diupload.');
           fileInput.value = '';
           loadVersions(currentVersionFileId);
-        }).catch(function () { showToast('Gagal upload versi.', 'error'); });
+        }).catch(function (err) {
+          showToast((err && err.message) ? err.message : 'Gagal upload versi.', 'error');
+        }).finally(function () {
+          btnUploadVersion.disabled = false;
+          if (vProgress) vProgress.classList.add('d-none');
+        });
       });
     }
   }
@@ -1135,6 +1377,9 @@
       var urlParams = new URLSearchParams(window.location.search);
       var folderId = urlParams.get('folder');
 
+      var maxSizeInput = parseInt(document.getElementById('fileRequestMaxSize').value, 10);
+      var maxFileSizeKb = isNaN(maxSizeInput) || maxSizeInput <= 0 ? 0 : maxSizeInput * 1024;
+
       ajax('/admin/drive/file-requests', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -1142,8 +1387,8 @@
           title: title,
           description: document.getElementById('fileRequestDesc').value,
           folder_id: folderId,
-          max_files: parseInt(document.getElementById('fileRequestMaxFiles').value) || 10,
-          max_file_size: (parseInt(document.getElementById('fileRequestMaxSize').value) || 50) * 1024,
+          max_files: parseInt(document.getElementById('fileRequestMaxFiles').value, 10) || 10,
+          max_file_size: maxFileSizeKb,
         })
       }).then(function (data) {
         showToast(data.message);

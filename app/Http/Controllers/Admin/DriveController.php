@@ -12,6 +12,7 @@ use App\Models\User;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use Illuminate\View\View;
@@ -149,13 +150,15 @@ class DriveController extends Controller
     }
 
     /**
-     * Upload files.
+     * Upload files (direct single-request fallback, unlimited size).
      */
     public function upload(Request $request): JsonResponse
     {
+        @set_time_limit(0);
+
         $request->validate([
             'files' => ['required', 'array'],
-            'files.*' => ['required', 'file', 'max:102400'], // 100MB max per file
+            'files.*' => ['required', 'file'],
             'parent_id' => ['nullable', 'exists:drive_files,id'],
         ]);
 
@@ -203,6 +206,265 @@ class DriveController extends Controller
             'message' => count($uploaded) . ' file berhasil diupload.',
             'files' => $uploaded,
         ]);
+    }
+
+    /**
+     * Upload a single chunk of a file; merges into one final file when last chunk arrives.
+     */
+    public function uploadChunk(Request $request): JsonResponse
+    {
+        @set_time_limit(0);
+
+        $validated = $request->validate([
+            'upload_id' => ['required', 'string', 'regex:/^[a-zA-Z0-9_-]{8,64}$/'],
+            'chunk' => ['required', 'file'],
+            'chunk_index' => ['required', 'integer', 'min:0'],
+            'chunk_offset' => ['required', 'integer', 'min:0'],
+            'total_chunks' => ['required', 'integer', 'min:1'],
+            'total_size' => ['required', 'integer', 'min:0'],
+            'filename' => ['required', 'string', 'max:255'],
+            'mime_type' => ['nullable', 'string', 'max:255'],
+            'parent_id' => ['nullable', 'exists:drive_files,id'],
+        ]);
+
+        $user = $request->user();
+        $parentId = $validated['parent_id'] ?? null;
+
+        if ($parentId) {
+            DriveFile::where('id', $parentId)
+                ->where('user_id', $user->id)
+                ->where('type', 'folder')
+                ->firstOrFail();
+        }
+
+        $chunkIndex = (int) $validated['chunk_index'];
+        $totalChunks = (int) $validated['total_chunks'];
+        $chunkOffset = (int) $validated['chunk_offset'];
+        $totalSize = (int) $validated['total_size'];
+
+        if ($chunkIndex >= $totalChunks) {
+            return response()->json(['success' => false, 'message' => 'Index chunk tidak valid.'], 422);
+        }
+
+        if ($chunkIndex === 0 && random_int(1, 50) === 1) {
+            $this->cleanupStaleChunks();
+        }
+
+        $tempPath = $this->getChunkTempPath("u{$user->id}", $validated['upload_id']);
+
+        try {
+            $this->writeChunkToTempFile($tempPath, $request->file('chunk'), $chunkIndex, $chunkOffset);
+
+            if ($chunkIndex + 1 < $totalChunks) {
+                return response()->json([
+                    'success' => true,
+                    'completed' => false,
+                    'chunk_index' => $chunkIndex,
+                ]);
+            }
+
+            $originalName = basename($validated['filename']);
+            $finalized = $this->finalizeChunkToDriveStorage(
+                $tempPath,
+                $user->id,
+                $originalName,
+                $totalSize,
+                $validated['mime_type'] ?? null
+            );
+
+            $driveFile = DriveFile::create([
+                'user_id' => $user->id,
+                'parent_id' => $parentId,
+                'name' => $originalName,
+                'slug' => Str::slug(pathinfo($originalName, PATHINFO_FILENAME)) . '-' . Str::random(6),
+                'type' => 'file',
+                'mime_type' => $finalized['mime_type'],
+                'size' => $finalized['size'],
+                'path' => $finalized['path'],
+                'extension' => $finalized['extension'],
+            ]);
+
+            ActivityLog::record('created', $driveFile, "Mengupload file: {$originalName}");
+            DriveActivity::log('uploaded', $driveFile->id, $user->id, "Mengupload file ({$this->humanSize($finalized['size'])}).");
+
+            return response()->json([
+                'success' => true,
+                'completed' => true,
+                'message' => "\"{$originalName}\" berhasil diupload.",
+                'file' => $driveFile,
+            ]);
+        } catch (\Throwable $e) {
+            if ($chunkIndex + 1 === $totalChunks && is_file($tempPath)) {
+                @unlink($tempPath);
+            }
+
+            return response()->json([
+                'success' => false,
+                'message' => 'Upload gagal: ' . $e->getMessage(),
+            ], 500);
+        }
+    }
+
+    /**
+     * Cancel an in-progress chunked upload and delete its partial temp file.
+     */
+    public function cancelUploadChunk(Request $request): JsonResponse
+    {
+        $validated = $request->validate([
+            'upload_id' => ['required', 'string', 'regex:/^[a-zA-Z0-9_-]{8,64}$/'],
+        ]);
+
+        $user = $request->user();
+        $tempPath = $this->getChunkTempPath("u{$user->id}", $validated['upload_id']);
+
+        if (is_file($tempPath)) {
+            @unlink($tempPath);
+        }
+
+        return response()->json(['success' => true, 'message' => 'Upload dibatalkan.']);
+    }
+
+    /**
+     * Get the temporary partial file path for a chunked upload.
+     */
+    private function getChunkTempPath(string $scope, string $uploadId): string
+    {
+        $dir = Storage::disk('local')->path('drive/_chunks');
+        if (! is_dir($dir)) {
+            @mkdir($dir, 0755, true);
+        }
+
+        return $dir . DIRECTORY_SEPARATOR . $scope . '_' . $uploadId . '.part';
+    }
+
+    /**
+     * Write an uploaded chunk at its exact byte offset (idempotent on retries).
+     */
+    private function writeChunkToTempFile(string $tempPath, UploadedFile $chunk, int $chunkIndex, int $chunkOffset): void
+    {
+        $out = fopen($tempPath, 'cb');
+        if ($out === false) {
+            throw new \RuntimeException('Tidak bisa membuka file sementara di server.');
+        }
+
+        try {
+            if (! flock($out, LOCK_EX)) {
+                throw new \RuntimeException('Gagal mengunci file sementara.');
+            }
+
+            if ($chunkIndex === 0) {
+                ftruncate($out, 0);
+            }
+
+            if (fseek($out, $chunkOffset) !== 0) {
+                throw new \RuntimeException('Gagal memposisikan offset chunk.');
+            }
+
+            $in = fopen($chunk->getRealPath(), 'rb');
+            if ($in === false) {
+                throw new \RuntimeException('Gagal membaca data chunk.');
+            }
+
+            try {
+                if (stream_copy_to_stream($in, $out) === false) {
+                    throw new \RuntimeException('Gagal menulis data chunk.');
+                }
+            } finally {
+                fclose($in);
+            }
+
+            fflush($out);
+        } finally {
+            flock($out, LOCK_UN);
+            fclose($out);
+        }
+    }
+
+    /**
+     * Verify completed temp file and move atomically into final single Drive file.
+     *
+     * @return array{path: string, size: int, mime_type: string, extension: string}
+     */
+    private function finalizeChunkToDriveStorage(
+        string $tempPath,
+        int $userId,
+        string $originalName,
+        int $expectedSize,
+        ?string $fallbackMime = null
+    ): array {
+        clearstatcache(true, $tempPath);
+
+        if (! is_file($tempPath)) {
+            throw new \RuntimeException('File sementara tidak ditemukan.');
+        }
+
+        $actualSize = filesize($tempPath);
+        if ($actualSize === false) {
+            throw new \RuntimeException('Gagal membaca ukuran file hasil penggabungan.');
+        }
+
+        if ($expectedSize > 0 && $actualSize !== $expectedSize) {
+            @unlink($tempPath);
+            throw new \RuntimeException("Ukuran file tidak sesuai ({$actualSize} vs {$expectedSize} bytes). Silakan coba upload ulang.");
+        }
+
+        $extension = strtolower(pathinfo($originalName, PATHINFO_EXTENSION));
+        $safeExt = preg_replace('/[^a-z0-9]/', '', substr($extension, 0, 15));
+        $storagePath = 'drive/' . $userId . '/' . Str::random(40) . ($safeExt !== '' ? '.' . $safeExt : '');
+
+        $finalFullPath = Storage::disk('local')->path($storagePath);
+        $finalDir = dirname($finalFullPath);
+        if (! is_dir($finalDir)) {
+            @mkdir($finalDir, 0755, true);
+        }
+
+        if (! @rename($tempPath, $finalFullPath)) {
+            $in = fopen($tempPath, 'rb');
+            $out = fopen($finalFullPath, 'wb');
+            if ($in === false || $out === false) {
+                if (is_resource($in)) {
+                    fclose($in);
+                }
+                if (is_resource($out)) {
+                    fclose($out);
+                }
+                throw new \RuntimeException('Gagal memindahkan file ke penyimpanan tujuan.');
+            }
+            stream_copy_to_stream($in, $out);
+            fclose($in);
+            fclose($out);
+            @unlink($tempPath);
+        }
+
+        $detectedMime = @mime_content_type($finalFullPath);
+        $mimeType = ($detectedMime && $detectedMime !== 'application/octet-stream')
+            ? $detectedMime
+            : ($fallbackMime ?: ($detectedMime ?: 'application/octet-stream'));
+
+        return [
+            'path' => $storagePath,
+            'size' => (int) $actualSize,
+            'mime_type' => $mimeType,
+            'extension' => $extension,
+        ];
+    }
+
+    /**
+     * Delete stale incomplete chunk temp files older than 24 hours.
+     */
+    private function cleanupStaleChunks(): void
+    {
+        $dir = Storage::disk('local')->path('drive/_chunks');
+        if (! is_dir($dir)) {
+            return;
+        }
+
+        $cutoff = time() - 86400;
+        foreach (glob($dir . DIRECTORY_SEPARATOR . '*.part') ?: [] as $file) {
+            if (is_file($file) && @filemtime($file) < $cutoff) {
+                @unlink($file);
+            }
+        }
     }
 
     /**
@@ -569,7 +831,7 @@ class DriveController extends Controller
     }
 
     /**
-     * Preview file (for images, PDFs, etc.).
+     * Preview file with HTTP Range (206 Partial Content) support for video/audio streaming.
      */
     public function preview(Request $request, DriveFile $driveFile): StreamedResponse
     {
@@ -589,9 +851,82 @@ class DriveController extends Controller
             abort(400);
         }
 
-        return Storage::disk('local')->response($driveFile->path, $driveFile->name, [
-            'Content-Type' => $driveFile->mime_type,
-        ]);
+        $fullPath = Storage::disk('local')->path($driveFile->path);
+        if (! is_file($fullPath)) {
+            abort(404, 'File tidak ditemukan.');
+        }
+
+        $this->trackAccess($driveFile);
+
+        $fileSize = (int) filesize($fullPath);
+        $mimeType = $driveFile->mime_type ?: 'application/octet-stream';
+        $safeFilename = str_replace(['"', "\r", "\n"], '', $driveFile->name);
+
+        $start = 0;
+        $end = max(0, $fileSize - 1);
+        $statusCode = 200;
+
+        $headers = [
+            'Content-Type' => $mimeType,
+            'Content-Disposition' => 'inline; filename="' . $safeFilename . '"',
+            'Accept-Ranges' => 'bytes',
+        ];
+
+        $rangeHeader = $request->header('Range');
+        if ($rangeHeader && $fileSize > 0 && preg_match('/bytes=(\d*)-(\d*)/', $rangeHeader, $matches)) {
+            $rangeStart = $matches[1] !== '' ? (int) $matches[1] : null;
+            $rangeEnd = $matches[2] !== '' ? (int) $matches[2] : null;
+
+            if ($rangeStart === null && $rangeEnd !== null) {
+                // Suffix range: bytes=-500
+                $start = max(0, $fileSize - $rangeEnd);
+                $end = $fileSize - 1;
+            } else {
+                $start = $rangeStart ?? 0;
+                $end = $rangeEnd !== null ? min($rangeEnd, $fileSize - 1) : $fileSize - 1;
+            }
+
+            if ($start > $end || $start >= $fileSize) {
+                abort(416, 'Requested Range Not Satisfiable');
+            }
+
+            $statusCode = 206;
+            $headers['Content-Range'] = "bytes {$start}-{$end}/{$fileSize}";
+        }
+
+        $length = $fileSize > 0 ? ($end - $start + 1) : 0;
+        $headers['Content-Length'] = (string) $length;
+
+        return response()->stream(function () use ($fullPath, $start, $length) {
+            if ($length <= 0) {
+                return;
+            }
+            $handle = fopen($fullPath, 'rb');
+            if ($handle === false) {
+                return;
+            }
+            try {
+                if ($start > 0) {
+                    fseek($handle, $start);
+                }
+                $remaining = $length;
+                while ($remaining > 0 && ! feof($handle)) {
+                    $chunkSize = min(65536, $remaining);
+                    $buffer = fread($handle, $chunkSize);
+                    if ($buffer === false || $buffer === '') {
+                        break;
+                    }
+                    echo $buffer;
+                    $remaining -= strlen($buffer);
+                    if (ob_get_level() > 0) {
+                        ob_flush();
+                    }
+                    flush();
+                }
+            } finally {
+                fclose($handle);
+            }
+        }, $statusCode, $headers);
     }
 
     // ═══════════════════════════════════════════════════════════════
@@ -710,7 +1045,7 @@ class DriveController extends Controller
         }
 
         $request->validate([
-            'file' => ['required', 'file', 'max:102400'],
+            'file' => ['required', 'file'],
             'note' => ['nullable', 'string', 'max:255'],
         ]);
 
@@ -749,6 +1084,107 @@ class DriveController extends Controller
             'success' => true,
             'message' => 'Versi baru berhasil diupload.',
         ]);
+    }
+
+    /**
+     * Upload new version of a file in chunks.
+     */
+    public function uploadVersionChunk(Request $request, DriveFile $driveFile): JsonResponse
+    {
+        @set_time_limit(0);
+
+        $user = $request->user();
+
+        if ($driveFile->user_id !== $user->id) {
+            abort(403);
+        }
+
+        if ($driveFile->isFolder()) {
+            return response()->json(['success' => false, 'message' => 'Folder tidak bisa di-version.'], 422);
+        }
+
+        $validated = $request->validate([
+            'upload_id' => ['required', 'string', 'regex:/^[a-zA-Z0-9_-]{8,64}$/'],
+            'chunk' => ['required', 'file'],
+            'chunk_index' => ['required', 'integer', 'min:0'],
+            'chunk_offset' => ['required', 'integer', 'min:0'],
+            'total_chunks' => ['required', 'integer', 'min:1'],
+            'total_size' => ['required', 'integer', 'min:0'],
+            'filename' => ['required', 'string', 'max:255'],
+            'mime_type' => ['nullable', 'string', 'max:255'],
+            'note' => ['nullable', 'string', 'max:255'],
+        ]);
+
+        $chunkIndex = (int) $validated['chunk_index'];
+        $totalChunks = (int) $validated['total_chunks'];
+        $chunkOffset = (int) $validated['chunk_offset'];
+        $totalSize = (int) $validated['total_size'];
+
+        if ($chunkIndex >= $totalChunks) {
+            return response()->json(['success' => false, 'message' => 'Index chunk tidak valid.'], 422);
+        }
+
+        $tempPath = $this->getChunkTempPath("u{$user->id}", $validated['upload_id']);
+
+        try {
+            $this->writeChunkToTempFile($tempPath, $request->file('chunk'), $chunkIndex, $chunkOffset);
+
+            if ($chunkIndex + 1 < $totalChunks) {
+                return response()->json([
+                    'success' => true,
+                    'completed' => false,
+                    'chunk_index' => $chunkIndex,
+                ]);
+            }
+
+            $originalName = basename($validated['filename']);
+            $finalized = $this->finalizeChunkToDriveStorage(
+                $tempPath,
+                $user->id,
+                $originalName,
+                $totalSize,
+                $validated['mime_type'] ?? null
+            );
+
+            $currentVersionNumber = $driveFile->versions()->max('version_number') ?? 0;
+
+            DriveVersion::create([
+                'drive_file_id' => $driveFile->id,
+                'user_id' => $user->id,
+                'version_number' => $currentVersionNumber + 1,
+                'path' => $driveFile->path,
+                'size' => $driveFile->size,
+                'mime_type' => $driveFile->mime_type,
+                'note' => 'Versi sebelum update',
+            ]);
+
+            $driveFile->update([
+                'path' => $finalized['path'],
+                'size' => $finalized['size'],
+                'mime_type' => $finalized['mime_type'],
+                'extension' => $finalized['extension'] ?: $driveFile->extension,
+            ]);
+
+            DriveActivity::log('version_created', $driveFile->id, $user->id, "Versi baru diupload.", [
+                'version' => $currentVersionNumber + 2,
+                'note' => $validated['note'] ?? null,
+            ]);
+
+            return response()->json([
+                'success' => true,
+                'completed' => true,
+                'message' => 'Versi baru berhasil diupload.',
+            ]);
+        } catch (\Throwable $e) {
+            if ($chunkIndex + 1 === $totalChunks && is_file($tempPath)) {
+                @unlink($tempPath);
+            }
+
+            return response()->json([
+                'success' => false,
+                'message' => 'Upload versi gagal: ' . $e->getMessage(),
+            ], 500);
+        }
     }
 
     /**
@@ -1264,10 +1700,12 @@ class DriveController extends Controller
     // ═══════════════════════════════════════════════════════════════
 
     /**
-     * Download file from URL and save to drive.
+     * Download file from URL and save to drive using streaming (memory-safe for large files).
      */
     public function uploadFromUrl(Request $request): JsonResponse
     {
+        @set_time_limit(0);
+
         $validated = $request->validate([
             'url' => ['required', 'url', 'max:2048'],
             'parent_id' => ['nullable', 'exists:drive_files,id'],
@@ -1276,28 +1714,34 @@ class DriveController extends Controller
         $user = $request->user();
         $url = $validated['url'];
 
+        if ($validated['parent_id'] ?? null) {
+            DriveFile::where('id', $validated['parent_id'])
+                ->where('user_id', $user->id)
+                ->where('type', 'folder')
+                ->firstOrFail();
+        }
+
+        $finalFullPath = null;
+
         try {
-            // Get file info from URL
-            $headers = get_headers($url, true);
-            if (! $headers || ! str_contains($headers[0], '200')) {
+            $context = stream_context_create([
+                'http' => [
+                    'timeout' => 600,
+                    'follow_location' => 1,
+                    'max_redirects' => 5,
+                    'user_agent' => 'Mozilla/5.0 (Drive Uploader)',
+                ],
+            ]);
+
+            $headers = @get_headers($url, true, $context);
+            $statusLine = is_array($headers) ? ($headers[0] ?? '') : '';
+            if (! $headers || (! str_contains($statusLine, '200') && ! str_contains($statusLine, '301') && ! str_contains($statusLine, '302'))) {
                 return response()->json(['success' => false, 'message' => 'URL tidak bisa diakses.'], 422);
             }
 
-            // Download file
-            $tempPath = tempnam(sys_get_temp_dir(), 'drive_');
-            $content = file_get_contents($url, false, stream_context_create([
-                'http' => ['timeout' => 30],
-            ]));
-
-            if ($content === false) {
-                return response()->json(['success' => false, 'message' => 'Gagal mendownload file.'], 422);
-            }
-
-            file_put_contents($tempPath, $content);
-
             // Determine filename
             $parsedUrl = parse_url($url);
-            $filename = basename($parsedUrl['path'] ?? 'downloaded-file');
+            $filename = basename($parsedUrl['path'] ?? '') ?: 'downloaded-file';
             if (! pathinfo($filename, PATHINFO_EXTENSION)) {
                 $contentType = $headers['Content-Type'] ?? $headers['content-type'] ?? 'application/octet-stream';
                 if (is_array($contentType)) {
@@ -1307,6 +1751,8 @@ class DriveController extends Controller
                     str_contains($contentType, 'jpeg') => 'jpg',
                     str_contains($contentType, 'png') => 'png',
                     str_contains($contentType, 'gif') => 'gif',
+                    str_contains($contentType, 'mp4') => 'mp4',
+                    str_contains($contentType, 'webm') => 'webm',
                     str_contains($contentType, 'pdf') => 'pdf',
                     str_contains($contentType, 'zip') => 'zip',
                     default => 'bin',
@@ -1314,16 +1760,43 @@ class DriveController extends Controller
                 $filename .= '.' . $ext;
             }
 
-            $size = filesize($tempPath);
             $extension = strtolower(pathinfo($filename, PATHINFO_EXTENSION));
-            $mimeType = mime_content_type($tempPath) ?: 'application/octet-stream';
+            $safeExt = preg_replace('/[^a-z0-9]/', '', substr($extension, 0, 15));
+            $storagePath = 'drive/' . $user->id . '/' . Str::random(40) . ($safeExt !== '' ? '.' . $safeExt : '');
+            $finalFullPath = Storage::disk('local')->path($storagePath);
 
-            // Store to drive storage
-            $storagePath = 'drive/' . $user->id . '/' . Str::random(40) . '.' . $extension;
-            Storage::disk('local')->put($storagePath, file_get_contents($tempPath));
+            $finalDir = dirname($finalFullPath);
+            if (! is_dir($finalDir)) {
+                @mkdir($finalDir, 0755, true);
+            }
 
-            // Cleanup temp
-            @unlink($tempPath);
+            // Stream directly from URL to final storage path without loading into RAM
+            $in = @fopen($url, 'rb', false, $context);
+            if ($in === false) {
+                return response()->json(['success' => false, 'message' => 'Gagal mendownload file dari URL.'], 422);
+            }
+
+            $out = fopen($finalFullPath, 'wb');
+            if ($out === false) {
+                fclose($in);
+                return response()->json(['success' => false, 'message' => 'Gagal menyimpan file di server.'], 500);
+            }
+
+            try {
+                $copied = stream_copy_to_stream($in, $out);
+            } finally {
+                fclose($in);
+                fclose($out);
+            }
+
+            if ($copied === false) {
+                @unlink($finalFullPath);
+                return response()->json(['success' => false, 'message' => 'Gagal mendownload file.'], 422);
+            }
+
+            clearstatcache(true, $finalFullPath);
+            $size = (int) filesize($finalFullPath);
+            $mimeType = @mime_content_type($finalFullPath) ?: 'application/octet-stream';
 
             // Create record
             $driveFile = DriveFile::create([
@@ -1346,6 +1819,9 @@ class DriveController extends Controller
                 'file' => $driveFile,
             ]);
         } catch (\Exception $e) {
+            if ($finalFullPath && is_file($finalFullPath)) {
+                @unlink($finalFullPath);
+            }
             return response()->json(['success' => false, 'message' => 'Gagal: ' . $e->getMessage()], 500);
         }
     }
@@ -1780,7 +2256,7 @@ class DriveController extends Controller
             'description' => ['nullable', 'string', 'max:1000'],
             'folder_id' => ['nullable', 'exists:drive_files,id'],
             'max_files' => ['nullable', 'integer', 'min:1', 'max:100'],
-            'max_file_size' => ['nullable', 'integer', 'min:1024', 'max:102400'],
+            'max_file_size' => ['nullable', 'integer', 'min:0'],
             'expires_at' => ['nullable', 'date', 'after:now'],
         ]);
 
@@ -1793,7 +2269,7 @@ class DriveController extends Controller
             'title' => $validated['title'],
             'description' => $validated['description'] ?? null,
             'max_files' => $validated['max_files'] ?? 10,
-            'max_file_size' => $validated['max_file_size'] ?? 51200,
+            'max_file_size' => $validated['max_file_size'] ?? 0,
             'expires_at' => $validated['expires_at'] ?? null,
         ]);
 
@@ -1840,15 +2316,22 @@ class DriveController extends Controller
      */
     public function handleFileRequestUpload(Request $request, string $token): JsonResponse
     {
+        @set_time_limit(0);
+
         $fileRequest = \App\Models\DriveFileRequest::where('token', $token)->firstOrFail();
 
         if (! $fileRequest->isAvailable()) {
             return response()->json(['success' => false, 'message' => 'Link sudah tidak aktif.'], 410);
         }
 
+        $fileRules = ['required', 'file'];
+        if ($fileRequest->max_file_size > 0) {
+            $fileRules[] = 'max:' . $fileRequest->max_file_size;
+        }
+
         $request->validate([
             'files' => ['required', 'array', 'max:' . $fileRequest->max_files],
-            'files.*' => ['required', 'file', 'max:' . $fileRequest->max_file_size],
+            'files.*' => $fileRules,
         ]);
 
         $uploaded = [];
@@ -1881,5 +2364,130 @@ class DriveController extends Controller
             'success' => true,
             'message' => count($uploaded) . ' file berhasil diupload. Terima kasih!',
         ]);
+    }
+
+    /**
+     * Handle chunked file request upload (public, no auth).
+     */
+    public function handleFileRequestUploadChunk(Request $request, string $token): JsonResponse
+    {
+        @set_time_limit(0);
+
+        $fileRequest = \App\Models\DriveFileRequest::where('token', $token)->firstOrFail();
+
+        if (! $fileRequest->isAvailable()) {
+            return response()->json(['success' => false, 'message' => 'Link sudah tidak aktif.'], 410);
+        }
+
+        $validated = $request->validate([
+            'upload_id' => ['required', 'string', 'regex:/^[a-zA-Z0-9_-]{8,64}$/'],
+            'chunk' => ['required', 'file'],
+            'chunk_index' => ['required', 'integer', 'min:0'],
+            'chunk_offset' => ['required', 'integer', 'min:0'],
+            'total_chunks' => ['required', 'integer', 'min:1'],
+            'total_size' => ['required', 'integer', 'min:0'],
+            'filename' => ['required', 'string', 'max:255'],
+            'mime_type' => ['nullable', 'string', 'max:255'],
+        ]);
+
+        $totalSize = (int) $validated['total_size'];
+        if ($fileRequest->max_file_size > 0 && $totalSize > ($fileRequest->max_file_size * 1024)) {
+            $maxMb = round($fileRequest->max_file_size / 1024, 1);
+            return response()->json([
+                'success' => false,
+                'message' => "Ukuran file melebihi batas maksimal ({$maxMb} MB).",
+            ], 422);
+        }
+
+        $chunkIndex = (int) $validated['chunk_index'];
+        $totalChunks = (int) $validated['total_chunks'];
+        $chunkOffset = (int) $validated['chunk_offset'];
+
+        if ($chunkIndex >= $totalChunks) {
+            return response()->json(['success' => false, 'message' => 'Index chunk tidak valid.'], 422);
+        }
+
+        if ($fileRequest->max_file_size > 0 && ($chunkOffset + (int) $request->file('chunk')->getSize()) > ($fileRequest->max_file_size * 1024)) {
+            $maxMb = round($fileRequest->max_file_size / 1024, 1);
+            return response()->json([
+                'success' => false,
+                'message' => "Ukuran file melebihi batas maksimal ({$maxMb} MB).",
+            ], 422);
+        }
+
+        $tempPath = $this->getChunkTempPath("fr{$fileRequest->id}", $validated['upload_id']);
+
+        try {
+            $this->writeChunkToTempFile($tempPath, $request->file('chunk'), $chunkIndex, $chunkOffset);
+
+            if ($chunkIndex + 1 < $totalChunks) {
+                return response()->json([
+                    'success' => true,
+                    'completed' => false,
+                    'chunk_index' => $chunkIndex,
+                ]);
+            }
+
+            $userId = $fileRequest->user_id;
+            $parentId = $fileRequest->folder_id;
+            $originalName = basename($validated['filename']);
+
+            $finalized = $this->finalizeChunkToDriveStorage(
+                $tempPath,
+                $userId,
+                $originalName,
+                $totalSize,
+                $validated['mime_type'] ?? null
+            );
+
+            $driveFile = DriveFile::create([
+                'user_id' => $userId,
+                'parent_id' => $parentId,
+                'name' => $originalName,
+                'slug' => Str::slug(pathinfo($originalName, PATHINFO_FILENAME)) . '-' . Str::random(6),
+                'type' => 'file',
+                'mime_type' => $finalized['mime_type'],
+                'size' => $finalized['size'],
+                'path' => $finalized['path'],
+                'extension' => $finalized['extension'],
+            ]);
+
+            DriveActivity::log('uploaded', $driveFile->id, $userId, 'File diterima via file request: ' . $fileRequest->title);
+
+            return response()->json([
+                'success' => true,
+                'completed' => true,
+                'message' => "\"{$originalName}\" berhasil diupload.",
+                'file' => $driveFile,
+            ]);
+        } catch (\Throwable $e) {
+            if ($chunkIndex + 1 === $totalChunks && is_file($tempPath)) {
+                @unlink($tempPath);
+            }
+
+            return response()->json([
+                'success' => false,
+                'message' => 'Upload gagal: ' . $e->getMessage(),
+            ], 500);
+        }
+    }
+
+    /**
+     * Cancel an in-progress public file request chunked upload.
+     */
+    public function cancelFileRequestUploadChunk(Request $request, string $token): JsonResponse
+    {
+        $fileRequest = \App\Models\DriveFileRequest::where('token', $token)->firstOrFail();
+
+        $validated = $request->validate([
+            'upload_id' => ['required', 'string', 'regex:/^[a-zA-Z0-9_-]{8,64}$/'],
+        ]);
+
+        $tempPath = $this->getChunkTempPath("fr{$fileRequest->id}", $validated['upload_id']);
+        if (is_file($tempPath)) {
+            @unlink($tempPath);
+        }
+
+        return response()->json(['success' => true, 'message' => 'Upload dibatalkan.']);
     }
 }

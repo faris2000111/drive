@@ -92,6 +92,8 @@ Route::prefix('admin')->middleware(['auth', 'maintenance', 'menu.access'])->name
 
         Route::post('/folder', [DriveController::class, 'createFolder'])->name('folder.create');
         Route::post('/upload', [DriveController::class, 'upload'])->name('upload');
+        Route::post('/upload-chunk', [DriveController::class, 'uploadChunk'])->name('upload-chunk');
+        Route::post('/upload-chunk/cancel', [DriveController::class, 'cancelUploadChunk'])->name('upload-chunk.cancel');
         Route::post('/upload-url', [DriveController::class, 'uploadFromUrl'])->name('upload-url');
         Route::get('/folders/tree', [DriveController::class, 'folderTree'])->name('folders.tree');
         Route::get('/users/list', [DriveController::class, 'users'])->name('users.list');
@@ -121,6 +123,7 @@ Route::prefix('admin')->middleware(['auth', 'maintenance', 'menu.access'])->name
         Route::post('/{driveFile}/share', [DriveController::class, 'share'])->name('share');
         Route::get('/{driveFile}/versions', [DriveController::class, 'versions'])->name('versions');
         Route::post('/{driveFile}/versions/upload', [DriveController::class, 'uploadVersion'])->name('versions.upload');
+        Route::post('/{driveFile}/versions/upload-chunk', [DriveController::class, 'uploadVersionChunk'])->name('versions.upload-chunk');
         Route::post('/{driveFile}/versions/{version}/restore', [DriveController::class, 'restoreVersion'])->name('versions.restore');
         Route::get('/{driveFile}/versions/{version}/download', [DriveController::class, 'downloadVersion'])->name('versions.download');
         Route::get('/{driveFile}/activity', [DriveController::class, 'activity'])->name('file.activity');
@@ -147,3 +150,5 @@ Route::get('/shared/{token}', [DriveController::class, 'sharedAccess'])->name('d
 // Public file request (no auth required)
 Route::get('/upload-request/{token}', [DriveController::class, 'showFileRequest'])->name('drive.file-request.show');
 Route::post('/upload-request/{token}', [DriveController::class, 'handleFileRequestUpload'])->name('drive.file-request.upload');
+Route::post('/upload-request/{token}/chunk', [DriveController::class, 'handleFileRequestUploadChunk'])->name('drive.file-request.upload-chunk');
+Route::post('/upload-request/{token}/chunk/cancel', [DriveController::class, 'cancelFileRequestUploadChunk'])->name('drive.file-request.upload-chunk.cancel');

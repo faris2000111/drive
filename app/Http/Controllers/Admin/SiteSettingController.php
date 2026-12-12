@@ -62,7 +62,7 @@ class SiteSettingController extends Controller
             'maintenance_mode' => ['nullable', 'boolean'],
             'footer_layout' => ['nullable', 'string', Rule::in(['classic', 'minimal', 'split'])],
             'navbar_layout' => ['nullable', 'string', Rule::in(['classic', 'minimal', 'branded'])],
-            'drive_max_storage_gb' => ['nullable', 'numeric', 'min:1', 'max:1000'],
+            'drive_max_storage_gb' => ['nullable', 'numeric', 'min:0', 'max:100000'],
         ]);
 
         // Handle file uploads

@@ -125,9 +125,17 @@ if (!function_exists('formatDriveBytes')) {
           @if ($usagePerUser->isEmpty())
             <p class="text-muted text-center py-3">Belum ada data.</p>
           @else
-            @php $maxStorage = (int) ($siteSetting->drive_max_storage ?? 5368709120); @endphp
+            @php
+              $maxStorage = (int) ($siteSetting->drive_max_storage ?? 5368709120);
+              $topUserSize = max(1, (int) ($usagePerUser->max('total_size') ?? 0));
+            @endphp
             @foreach ($usagePerUser as $u)
-              @php $pct = $maxStorage > 0 ? min(100, round(($u->total_size / $maxStorage) * 100, 1)) : 0; @endphp
+              @php
+                $isUnlimited = $maxStorage === 0;
+                $pct = $isUnlimited
+                  ? min(100, round(($u->total_size / $topUserSize) * 100, 1))
+                  : min(100, round(($u->total_size / $maxStorage) * 100, 1));
+              @endphp
               <div class="mb-3">
                 <div class="d-flex justify-content-between align-items-center mb-1">
                   <div>
@@ -139,9 +147,17 @@ if (!function_exists('formatDriveBytes')) {
                   <span class="text-sm fw-bold">{{ formatDriveBytes($u->total_size) }}</span>
                 </div>
                 <div class="usage-bar">
-                  <div class="usage-bar__fill bg-{{ $pct > 90 ? 'danger' : ($pct > 70 ? 'warning' : 'primary') }}" style="width: {{ $pct }}%;"></div>
+                  <div class="usage-bar__fill bg-{{ $isUnlimited ? 'primary' : ($pct > 90 ? 'danger' : ($pct > 70 ? 'warning' : 'primary')) }}" style="width: {{ $pct }}%;"></div>
                 </div>
-                <div class="text-end"><small class="text-muted">{{ $pct }}% dari {{ formatDriveBytes($maxStorage) }}</small></div>
+                <div class="text-end">
+                  <small class="text-muted">
+                    @if ($isUnlimited)
+                      Kuota: Unlimited
+                    @else
+                      {{ $pct }}% dari {{ formatDriveBytes($maxStorage) }}
+                    @endif
+                  </small>
+                </div>
               </div>
             @endforeach
           @endif

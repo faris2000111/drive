@@ -91,5 +91,5 @@
 @endsection
 
 @push('scripts')
-<script src="{{ asset('admin/js/drive.js') }}"></script>
+<script src="{{ asset('admin/js/drive.js') }}?v={{ filemtime(public_path('admin/js/drive.js')) }}"></script>
 @endpush

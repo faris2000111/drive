@@ -347,14 +347,15 @@
                 <div class="col-md-6 mb-3">
                   <label class="form-label fw-bold">Maksimal Penyimpanan per User</label>
                   @php
-                    $currentMax = old('drive_max_storage_gb', ($setting->drive_max_storage ?? 5368709120) / 1073741824);
+                    $rawMaxStorage = $setting->drive_max_storage ?? 5368709120;
+                    $currentMax = old('drive_max_storage_gb', $rawMaxStorage == 0 ? 0 : round($rawMaxStorage / 1073741824, 2));
                   @endphp
                   <div class="input-group">
                     <input type="number" name="drive_max_storage_gb" class="form-control @error('drive_max_storage_gb') is-invalid @enderror"
-                           value="{{ $currentMax }}" min="1" max="1000" step="1">
+                           value="{{ $currentMax }}" min="0" max="100000" step="1">
                     <span class="input-group-text">GB</span>
                   </div>
-                  <small class="text-muted">Batas maksimal penyimpanan untuk setiap user. Default: 5 GB.</small>
+                  <small class="text-muted">Isi <strong>0</strong> untuk <strong>Unlimited</strong> (tanpa batas penyimpanan). Default: 5 GB.</small>
                   @error('drive_max_storage_gb')<div class="invalid-feedback d-block">{{ $message }}</div>@enderror
                 </div>
                 <div class="col-md-6 mb-3">

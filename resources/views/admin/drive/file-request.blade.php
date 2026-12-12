@@ -30,6 +30,10 @@
     .btn-upload:hover { transform: translateY(-1px); box-shadow: 0 8px 20px rgba(102, 126, 234, 0.35); }
     .btn-upload:disabled { opacity: 0.5; cursor: not-allowed; transform: none; box-shadow: none; }
     .upload-meta { display: flex; justify-content: center; gap: 1.5rem; margin-bottom: 1.5rem; font-size: 0.75rem; color: #9ca3af; }
+    .progress-wrap { margin-top: 1.25rem; display: none; }
+    .progress-bar-bg { width: 100%; height: 8px; background: #e5e7eb; border-radius: 999px; overflow: hidden; }
+    .progress-bar-fill { width: 0%; height: 100%; background: linear-gradient(135deg, #667eea, #764ba2); transition: width 0.2s; }
+    .progress-meta { display: flex; justify-content: space-between; font-size: 0.75rem; color: #6b7280; margin-top: 0.4rem; }
     .success-msg { text-align: center; padding: 2rem; }
     .success-msg i { font-size: 3rem; color: #10b981; margin-bottom: 1rem; }
     .success-msg h3 { color: #1f2937; margin-bottom: 0.5rem; }
@@ -46,7 +50,14 @@
       @endif
       <div class="upload-meta">
         <span><i class="fa fa-file me-1"></i> Maks {{ $fileRequest->max_files }} file</span>
-        <span><i class="fa fa-weight-hanging me-1"></i> Maks {{ round($fileRequest->max_file_size / 1024, 0) }} MB/file</span>
+        <span>
+          <i class="fa fa-weight-hanging me-1"></i>
+          @if ($fileRequest->max_file_size > 0)
+            Maks {{ round($fileRequest->max_file_size / 1024, 0) }} MB/file
+          @else
+            Tanpa batas ukuran
+          @endif
+        </span>
       </div>
 
       <div class="upload-zone" id="dropZone">
@@ -56,6 +67,13 @@
       </div>
 
       <div class="file-list" id="fileList"></div>
+      <div class="progress-wrap" id="progressWrap">
+        <div class="progress-bar-bg"><div class="progress-bar-fill" id="progressFill"></div></div>
+        <div class="progress-meta">
+          <span id="progressLabel">Mengupload...</span>
+          <span id="progressPct">0%</span>
+        </div>
+      </div>
       <button class="btn-upload" id="btnSubmit" disabled>
         <i class="fa fa-paper-plane me-2"></i> Upload File
       </button>
@@ -69,12 +87,35 @@
   </div>
 
   <script>
+    var CHUNK_SIZE = 4 * 1024 * 1024;
     var selectedFiles = [];
     var dropZone = document.getElementById('dropZone');
     var fileInput = document.getElementById('fileInput');
     var fileList = document.getElementById('fileList');
     var btnSubmit = document.getElementById('btnSubmit');
+    var progressWrap = document.getElementById('progressWrap');
+    var progressFill = document.getElementById('progressFill');
+    var progressLabel = document.getElementById('progressLabel');
+    var progressPct = document.getElementById('progressPct');
     var maxFiles = {{ $fileRequest->max_files }};
+    var maxFileSizeBytes = {{ $fileRequest->max_file_size > 0 ? $fileRequest->max_file_size * 1024 : 0 }};
+    var chunkEndpoint = '{{ route("drive.file-request.upload-chunk", $fileRequest->token) }}';
+    var csrfToken = document.querySelector('meta[name="csrf-token"]').content;
+
+    function formatSize(bytes) {
+      if (!bytes || bytes <= 0) return '0 B';
+      var units = ['B', 'KB', 'MB', 'GB', 'TB'];
+      var i = 0;
+      while (bytes >= 1024 && i < units.length - 1) { bytes /= 1024; i++; }
+      return bytes.toFixed(i >= 2 ? 2 : 1) + ' ' + units[i];
+    }
+
+    function makeUploadId() {
+      if (window.crypto && typeof window.crypto.randomUUID === 'function') {
+        return window.crypto.randomUUID().replace(/-/g, '');
+      }
+      return 'fr' + Date.now().toString(36) + Math.random().toString(36).slice(2, 12);
+    }
 
     dropZone.addEventListener('click', function() { fileInput.click(); });
     dropZone.addEventListener('dragover', function(e) { e.preventDefault(); this.classList.add('dragover'); });
@@ -87,6 +128,10 @@
 
     function addFiles(files) {
       for (var i = 0; i < files.length && selectedFiles.length < maxFiles; i++) {
+        if (maxFileSizeBytes > 0 && files[i].size > maxFileSizeBytes) {
+          alert('File "' + files[i].name + '" melebihi batas ukuran (' + formatSize(maxFileSizeBytes) + ').');
+          continue;
+        }
         selectedFiles.push(files[i]);
       }
       renderFileList();
@@ -95,8 +140,7 @@
     function renderFileList() {
       var html = '';
       selectedFiles.forEach(function(f, idx) {
-        var size = f.size < 1024*1024 ? (f.size/1024).toFixed(1) + ' KB' : (f.size/1024/1024).toFixed(1) + ' MB';
-        html += '<div class="file-item"><span class="file-item__icon"><i class="fa fa-file"></i></span><span class="file-item__name">' + f.name + '</span><span class="file-item__size">' + size + '</span><button class="file-item__remove" onclick="removeFile(' + idx + ')"><i class="fa fa-times"></i></button></div>';
+        html += '<div class="file-item"><span class="file-item__icon"><i class="fa fa-file"></i></span><span class="file-item__name">' + f.name + '</span><span class="file-item__size">' + formatSize(f.size) + '</span><button class="file-item__remove" onclick="removeFile(' + idx + ')"><i class="fa fa-times"></i></button></div>';
       });
       fileList.innerHTML = html;
       btnSubmit.disabled = selectedFiles.length === 0;
@@ -104,30 +148,116 @@
 
     function removeFile(idx) { selectedFiles.splice(idx, 1); renderFileList(); }
 
+    function uploadChunk(formData, onProgress) {
+      return new Promise(function(resolve, reject) {
+        var xhr = new XMLHttpRequest();
+        xhr.open('POST', chunkEndpoint);
+        xhr.setRequestHeader('X-CSRF-TOKEN', csrfToken);
+        xhr.setRequestHeader('Accept', 'application/json');
+        xhr.setRequestHeader('X-Requested-With', 'XMLHttpRequest');
+
+        xhr.upload.addEventListener('progress', function(e) {
+          if (e.lengthComputable && onProgress) onProgress(e.loaded, e.total);
+        });
+        xhr.addEventListener('load', function() {
+          if (xhr.status >= 200 && xhr.status < 300) {
+            try { resolve(JSON.parse(xhr.responseText)); } catch (e) { reject({ retryable: false, message: 'Respons tidak valid.' }); }
+          } else {
+            var msg = 'Upload gagal.';
+            try { msg = JSON.parse(xhr.responseText).message || msg; } catch (e) {}
+            var retryable = [408, 429, 500, 502, 503, 504].indexOf(xhr.status) !== -1;
+            reject({ retryable: retryable, message: msg });
+          }
+        });
+        xhr.addEventListener('error', function() {
+          reject({ retryable: true, message: 'Koneksi terputus.' });
+        });
+        xhr.send(formData);
+      });
+    }
+
+    function uploadSingleFileChunked(file, onFileProgress) {
+      var uploadId = makeUploadId();
+      var totalSize = file.size;
+      var totalChunks = Math.max(1, Math.ceil(totalSize / CHUNK_SIZE));
+      var chunkIndex = 0;
+
+      function nextChunk() {
+        var start = chunkIndex * CHUNK_SIZE;
+        var end = Math.min(totalSize, start + CHUNK_SIZE);
+        var blob = file.slice(start, end);
+        var chunkBytes = end - start;
+        var attempt = 0;
+
+        function attemptSend() {
+          var fd = new FormData();
+          fd.append('upload_id', uploadId);
+          fd.append('chunk', blob, file.name);
+          fd.append('chunk_index', String(chunkIndex));
+          fd.append('chunk_offset', String(start));
+          fd.append('total_chunks', String(totalChunks));
+          fd.append('total_size', String(totalSize));
+          fd.append('filename', file.name);
+          fd.append('mime_type', file.type || 'application/octet-stream');
+
+          return uploadChunk(fd, function(loaded, total) {
+            var ratio = total > 0 ? Math.min(1, loaded / total) : 1;
+            onFileProgress(Math.min(totalSize, start + Math.round(chunkBytes * ratio)));
+          }).catch(function(err) {
+            if (err && err.retryable && attempt < 3) {
+              attempt++;
+              return new Promise(function(r) { setTimeout(r, attempt * 1500); }).then(attemptSend);
+            }
+            throw err;
+          });
+        }
+
+        return attemptSend().then(function(data) {
+          onFileProgress(end);
+          chunkIndex++;
+          if (chunkIndex < totalChunks) return nextChunk();
+          return data;
+        });
+      }
+
+      return nextChunk();
+    }
+
     btnSubmit.addEventListener('click', function() {
       if (selectedFiles.length === 0) return;
       btnSubmit.disabled = true;
       btnSubmit.innerHTML = '<i class="fa fa-spinner fa-spin me-2"></i> Mengupload...';
+      progressWrap.style.display = 'block';
+      progressFill.style.width = '0%';
 
-      var formData = new FormData();
-      selectedFiles.forEach(function(f) { formData.append('files[]', f); });
+      var totalAll = selectedFiles.reduce(function(sum, f) { return sum + f.size; }, 0);
+      var completedBefore = 0;
+      var uploadedCount = 0;
+      var chain = Promise.resolve();
 
-      fetch('{{ route("drive.file-request.upload", $fileRequest->token) }}', {
-        method: 'POST',
-        headers: { 'X-CSRF-TOKEN': document.querySelector('meta[name="csrf-token"]').content, 'Accept': 'application/json' },
-        body: formData
-      }).then(function(r) { return r.json(); }).then(function(data) {
-        if (data.success) {
-          document.getElementById('uploadForm').style.display = 'none';
-          document.getElementById('successMsg').style.display = 'block';
-          document.getElementById('successText').textContent = data.message;
-        } else {
-          alert(data.message || 'Upload gagal.');
-          btnSubmit.disabled = false;
-          btnSubmit.innerHTML = '<i class="fa fa-paper-plane me-2"></i> Upload File';
-        }
-      }).catch(function() {
-        alert('Terjadi kesalahan.');
+      selectedFiles.forEach(function(file, idx) {
+        chain = chain.then(function() {
+          return uploadSingleFileChunked(file, function(fileLoaded) {
+            var overall = completedBefore + fileLoaded;
+            var pct = totalAll > 0 ? Math.min(100, Math.round((overall / totalAll) * 100)) : 100;
+            progressFill.style.width = pct + '%';
+            progressPct.textContent = pct + '%';
+            progressLabel.textContent = (selectedFiles.length > 1 ? '(' + (idx + 1) + '/' + selectedFiles.length + ') ' : '') +
+              file.name + ' (' + formatSize(overall) + ' / ' + formatSize(totalAll) + ')';
+          }).then(function() {
+            completedBefore += file.size;
+            uploadedCount++;
+          });
+        });
+      });
+
+      chain.then(function() {
+        document.getElementById('uploadForm').style.display = 'none';
+        document.getElementById('successMsg').style.display = 'block';
+        document.getElementById('successText').textContent = uploadedCount + ' file berhasil diupload. Terima kasih!';
+      }).catch(function(err) {
+        alert((err && err.message) ? err.message : 'Upload gagal.');
+        progressWrap.style.display = 'none';
         btnSubmit.disabled = false;
         btnSubmit.innerHTML = '<i class="fa fa-paper-plane me-2"></i> Upload File';
       });
